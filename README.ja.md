@@ -30,6 +30,7 @@ DerivedData など。
 ## クイックスタート
 
 ```bash
+git clone https://github.com/UTshion/mac_cleaner.git
 cd mac_cleaner
 
 # 1. まず何が起きるか確認(何も削除されません):

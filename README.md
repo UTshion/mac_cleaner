@@ -31,6 +31,7 @@ more.
 ## Quick start
 
 ```bash
+git clone https://github.com/UTshion/mac_cleaner.git
 cd mac_cleaner
 
 # 1. See what it would do (nothing is deleted):
