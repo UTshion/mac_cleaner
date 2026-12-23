@@ -113,8 +113,9 @@ Level 1–2 が触るものはすべて再ダウンロード/再生成可能で�
   死んでいる)、Chrome 本体を `--remote-debugging-port` 付きで実行し、かつ
   `rust-headless-chrome-profile` を使っているものだけを停止します。通常のブラウザは
   対象になりません。
-- **放置された Rust `target/`** — cargo の `CACHEDIR.TAG` 署名があるものだけが対象。
-  次の `cargo build` で再生成されます。
+- **放置された Rust のビルド** — cargo の `CACHEDIR.TAG` 署名がある `target/` と、
+  `CARGO_TARGET_DIR` / `--target-dir` で作られた別名のディレクトリ(`target-review`
+  など)。別名のものは最後にビルドした日だけで判定します。次の `cargo build` で再生成されます。
 - **放置された JS のビルド成果物** — `package.json` の隣にある `node_modules` /
   `.next` / `.turbo`。次の install / build で復元されます。
 
@@ -139,6 +140,8 @@ Level 3 は判断が必要なため 1 件ずつ確認します:
   起動中かチェックします)。
 - **最近使った Rust `target/`** — 判定方法は上と同じですが、使用中のプロジェクトなので
   削除するとフルビルドになります。
+- **Terraform の provider** — `.terraform/providers` だけを削除し、state、backend の
+  設定、選択中の workspace は残します。`terraform init` で復元できます。
 - **マージ済みの Orca worktree** — 変更も未追跡ファイルもない worktree のうち、
   `origin/<default>` にマージ済みか、upstream ブランチが削除済みのもの。
   `orca worktree rm`(使えなければ `git worktree remove`)で削除し、`--force` は
