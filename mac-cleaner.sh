@@ -605,6 +605,16 @@ scan_nixgens() {
   _nix_closure "$w.d" | LC_ALL=C comm -23 - "$w.kept" | _nix_size_kb
 }
 
+# Per-user profiles are all named "profile", so label them by owner.
+_prof_label() { # <profile path>
+  local name; name=$(basename "$1")
+  case "$1" in
+    "$HOME"/*) printf 'user %s' "$name" ;;
+    */profiles/per-user/*) printf '%s %s' "$(basename "$(dirname "$1")")" "$name" ;;
+    *) printf '%s' "$name" ;;
+  esac
+}
+
 # Checkbox picker over the G_* arrays. A check mark means "keep". The current
 # generation is locked on. Returns 1 if cancelled.
 G_PROF=(); G_NUM=(); G_DATE=(); G_CUR=(); G_KEEP=()
@@ -628,7 +638,7 @@ _pick_generations() {
         if [ "${G_KEEP[$i]}" -eq 1 ]; then mark="${c_grn}[✔]${c_reset}"; else mark="[ ]"; fi
         ptr=" "; [ "$i" -eq "$pos" ] && ptr="${c_cyn}❯${c_reset}"
         note=; [ "${G_CUR[$i]}" -eq 1 ] && note="  ${c_dim}(current, always kept)${c_reset}"
-        printf '  %s %s %-8s #%-5s %s%s\n' "$ptr" "$mark" "$(basename "${G_PROF[$i]}")" \
+        printf '  %s %s %-14s #%-5s %s%s\n' "$ptr" "$mark" "$(_prof_label "${G_PROF[$i]}")" \
           "${G_NUM[$i]}" "${G_DATE[$i]}" "$note"
         i=$(( i + 1 ))
       done
