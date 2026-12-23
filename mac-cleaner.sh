@@ -71,7 +71,7 @@ case "$NIX_KEEP" in ''|0*|*[!0-9]*) echo "--keep-generations must be a positive 
 case "$NIX_KEEP_DAYS" in ''|*[!0-9]*) echo "--keep-days must be a non-negative integer" >&2; exit 2 ;; esac
 
 # ---------- display helpers ----------
-if [ -t 1 ] && [ "$USE_COLOR" -eq 1 ]; then
+if [ -t 1 ] && [ "$USE_COLOR" -eq 1 ] && [ -z "${NO_COLOR:-}" ]; then
   c_reset=$'\e[0m'; c_bold=$'\e[1m'; c_dim=$'\e[2m'
   c_grn=$'\e[32m';  c_ylw=$'\e[33m'; c_red=$'\e[31m'
   c_cyn=$'\e[36m';  c_mag=$'\e[35m'; c_blu=$'\e[34m'
@@ -103,7 +103,7 @@ du_kb() {
   local total=0 p sz
   for p in "$@"; do
     [ -e "$p" ] || continue
-    sz=$(du -sk "$p" 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    sz=$(spin search "Measuring" "$p" du -sk "$p" 2>/dev/null | awk '{s+=$1} END{print s+0}')
     total=$(( total + sz ))
   done
   echo "$total"
@@ -134,22 +134,64 @@ draw_bar() {
   printf '%s%s%s' "$bar" "$c_dim" "$rest"
 }
 
-# remove <path...> — rm -rf with a spinner while it runs. Returns rm's status.
-remove() {
-  [ -t 1 ] || { rm -rf -- "$@"; return; }
-  local pid rc i=0
-  rm -rf -- "$@" &
+# The progress line is drawn on fd 3, so it stays visible inside $(...) and
+# when a command's own output is redirected. Never in pipes, logs or CI.
+exec 3>&1
+LIVE=0
+[ -t 1 ] && [ -z "${CI:-}" ] && [ "${TERM:-dumb}" != dumb ] && LIVE=1
+STEP=0; STEPS=0   # item <STEP> of <STEPS>; the line gets a bar when STEPS > 1
+
+# fit <text> <columns> — cut the front so that the end of a path stays readable.
+# Full-width characters (3 bytes in UTF-8) count as two columns.
+_bytes() { local LC_ALL=C; printf '%s' "${#1}"; }
+fit() {
+  local t="$1" room="$2"
+  [ "$room" -ge 6 ] || return 0
+  [ $(( ${#t} + ($(_bytes "$t") - ${#t}) / 2 )) -le "$room" ] && { printf '%s' "$t"; return; }
+  [ "${#t}" -gt "$room" ] && t="${t: -$room}"
+  while [ $(( ${#t} + ($(_bytes "$t") - ${#t}) / 2 )) -ge "$room" ]; do t="${t:1}"; done
+  printf '…%s' "$t"
+}
+
+# spin <search|compact> <label> <detail> <command...>
+# Runs the command (in a subshell) with a progress line once it takes longer
+# than 0.3 s. Returns the command's status.
+spin() {
+  local kind="$1" label="$2" detail="$3"; shift 3
+  if [ "$LIVE" -eq 0 ]; then ( "$@" ); return; fi
+  local pid rc i=0 cols count="" t0=$SECONDS frames
+  # A background job ignores Ctrl+C by default; the command must still get it.
+  { trap - INT; "$@"; } 3>&- &
   pid=$!
-  while kill -0 "$pid" 2>/dev/null; do
-    # stay silent for quick deletions
-    [ "$i" -ge 3 ] && printf '\r\e[2K  %s%s%s  Removing %s%s%s' "$c_cyn" \
-      "${SPIN_COMPACT[$(( i % ${#SPIN_COMPACT[@]} ))]}" "$c_reset" "$c_dim" "$(basename "$1")" "$c_reset"
-    i=$(( i + 1 )); sleep 0.1
-  done
+  while [ "$i" -lt 15 ] && kill -0 "$pid" 2>/dev/null; do i=$(( i + 1 )); sleep 0.02; done
+  if kill -0 "$pid" 2>/dev/null; then
+    case "$kind" in
+      search) frames=("${SPIN_SEARCH[@]}") ;;
+      *)      frames=("${SPIN_COMPACT[@]}") ;;
+    esac
+    cols=$(stty size <&3 2>/dev/null | cut -d' ' -f2); [ "${cols:-0}" -gt 0 ] || cols=80
+    if [ "$STEPS" -gt 1 ]; then
+      i=$(( cols - ${#label} - 32 )); [ "$i" -gt 26 ] && i=26; [ "$i" -lt 8 ] && i=8
+      count="$c_cyn$(draw_bar $(( STEP - 1 )) "$STEPS" "$i")$c_reset  $STEP/$STEPS"
+      detail=$(fit "$detail" $(( cols - ${#label} - i - 2 * ${#STEPS} - 15 )))
+    else
+      detail=$(fit "$detail" $(( cols - ${#label} - 20 )))
+    fi
+    i=0
+    while kill -0 "$pid" 2>/dev/null; do
+      [ "$STEPS" -gt 1 ] || count=$(printf '%d:%02d' $(( (SECONDS - t0) / 60 )) $(( (SECONDS - t0) % 60 )))
+      printf '\r\e[2K  %s%s%s  %s  %s  %s%s%s' "$c_cyn" "${frames[$(( i % ${#frames[@]} ))]}" "$c_reset" \
+        "$label" "$count" "$c_dim" "$detail" "$c_reset" >&3
+      i=$(( i + 1 )); sleep 0.1
+    done
+    printf '\r\e[2K' >&3
+  fi
   wait "$pid"; rc=$?
-  [ "$i" -gt 3 ] && printf '\r\e[2K'
   return "$rc"
 }
+
+# remove <path...> — rm -rf with a spinner while it runs. Returns rm's status.
+remove() { spin compact "Removing" "$1" rm -rf -- "$@"; }
 
 # ask "question?" — y/N prompt from the terminal. Never called in dry-run.
 ask() {
@@ -174,6 +216,17 @@ run_cmd() {
   "$@"
 }
 
+# run_quiet <command...> — run_cmd for commands that say nothing until they are
+# done: a spinner while they run, then their output.
+run_quiet() {
+  if [ "$DRY_RUN" -eq 1 ] || [ "$LIVE" -eq 0 ]; then run_cmd "$@"; return; fi
+  local out rc
+  printf '  %s$ %s%s\n' "$c_dim" "$*" "$c_reset"
+  out=$(spin compact "Running" "$*" "$@" 2>&1); rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  return "$rc"
+}
+
 # ---------- project build artifacts (shared by several categories) ----------
 # scan_* functions run in a subshell ($(...)), so anything computed once and
 # reused later is cached in files under WORK_DIR rather than in variables.
@@ -189,11 +242,12 @@ _cleanup() {
 }
 trap _cleanup EXIT
 
+_open_files() { lsof -w -n -P -u "$(id -u)" -Fn 2>/dev/null | sed -n 's/^n//p'; }
 # Paths of all files this user's processes have open, listed once per run.
 # in_use <dir> is true if any of them is inside <dir>.
 in_use() {
   local f="$WORK_DIR/openfiles"
-  [ -f "$f" ] || lsof -w -n -P -u "$(id -u)" -Fn 2>/dev/null | sed -n 's/^n//p' > "$f"
+  [ -f "$f" ] || spin search "Checking" "open files" _open_files > "$f"
   D="$1/" awk 'index($0, ENVIRON["D"]) == 1 { found = 1; exit } END { exit !found }' "$f"
 }
 
@@ -337,21 +391,21 @@ add_cat() { # <key> <level> <count-in-total> <name> <desc>
 add_cat uv 1 1 "uv cache" "Python package cache; re-fetched by uv on demand"
 scan_uv() { du_kb "$HOME/.cache/uv"; }
 run_uv() {
-  if have uv; then run_cmd uv cache clean
+  if have uv; then run_quiet uv cache clean
   else rm_path "$HOME/.cache/uv"; fi
 }
 
 add_cat npm 1 1 "npm cache" "restored automatically on next npm install"
 scan_npm() { du_kb "$HOME/.npm"; }
 run_npm() {
-  if have npm; then run_cmd npm cache clean --force
+  if have npm; then run_quiet npm cache clean --force
   else rm_path "$HOME/.npm/_cacache"; fi
 }
 
 add_cat bun 1 1 "bun install cache" "restored automatically on next bun install"
 scan_bun() { du_kb "$HOME/.bun/install/cache"; }
 run_bun() {
-  if have bun; then run_cmd bun pm cache rm
+  if have bun; then run_quiet bun pm cache rm
   else rm_path "$HOME/.bun/install/cache"; fi
 }
 
@@ -363,7 +417,7 @@ scan_pnpm() {
 }
 run_pnpm() {
   rm_path "$PNPM_META"
-  if have pnpm; then run_cmd pnpm store prune; return; fi
+  if have pnpm; then run_quiet pnpm store prune; return; fi
   # Never rm the store itself: with a global virtual store, node_modules
   # symlink into <store>/links, so deleting it would break live projects.
   local store="$HOME/Library/pnpm/store"
@@ -378,7 +432,7 @@ scan_pip() {
 }
 run_pip() {
   local pip; pip=$(_pip_bin) || { skip "pip not installed"; return; }
-  run_cmd "$pip" cache purge
+  run_quiet "$pip" cache purge
 }
 
 add_cat cargo 1 1 "cargo registry cache" "crate sources/downloads; re-fetched by cargo"
@@ -441,7 +495,7 @@ _rm_chrome_clones() {
   fi
   local n; n=$(find "$CHROME_CLONE_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
   if [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] would remove $n Chrome code_sign_clone dir(s)"; return; fi
-  rm -rf -- "$CHROME_CLONE_DIR" && ok "removed $n Chrome code_sign_clone dir(s)"
+  remove "$CHROME_CLONE_DIR" && ok "removed $n Chrome code_sign_clone dir(s)"
 }
 run_chromejunk() {
   local p found=0
@@ -473,8 +527,8 @@ run_docker() {
     skip "docker daemon not available (start OrbStack/Docker first)"; return
   fi
   docker system df 2>/dev/null | sed 's/^/  /'
-  run_cmd docker buildx prune -af
-  run_cmd docker system prune -af   # no --volumes: named data volumes survive
+  run_quiet docker buildx prune -af
+  run_quiet docker system prune -af   # no --volumes: named data volumes survive
   say "  ${c_dim}note: OrbStack shrinks its disk image in the background;${c_reset}"
   say "  ${c_dim}      freed space may take a few minutes to show up in Finder.${c_reset}"
 }
@@ -502,17 +556,19 @@ scan_go() {
 }
 run_go() {
   have go || { skip "go not installed"; return; }
-  run_cmd go clean -cache -modcache
+  run_quiet go clean -cache -modcache
 }
 
 add_cat ruststale 2 1 "Rust builds (stale)" "target/ and custom-named cargo dirs not built/edited for ${RUST_STALE_DAYS}d+; rebuilt by cargo build"
 scan_ruststale() { artifact_paths rust stale | du_kb_lines; }
 run_ruststale() {
   local p found=0
+  STEP=0; STEPS=$(artifact_paths rust stale | grep -c .)
   while IFS= read -r p; do
-    found=1
+    found=1; STEP=$(( STEP + 1 ))
     if in_use "$p"; then skip "in use: $(tilde "$p")"; else rm_path "$p"; fi
   done < <(artifact_paths rust stale)
+  STEPS=0
   [ "$found" -eq 0 ] && skip "no stale cargo build dirs under project roots"
 }
 
@@ -520,7 +576,9 @@ add_cat jsstale 2 1 "JS build artifacts (stale)" "node_modules/.next/.turbo of p
 scan_jsstale() { artifact_paths js stale | du_kb_lines; }
 run_jsstale() {
   local p found=0
-  while IFS= read -r p; do found=1; rm_path "$p"; done < <(artifact_paths js stale)
+  STEP=0; STEPS=$(artifact_paths js stale | grep -c .)
+  while IFS= read -r p; do found=1; STEP=$(( STEP + 1 )); rm_path "$p"; done < <(artifact_paths js stale)
+  STEPS=0
   [ "$found" -eq 0 ] && skip "no idle JS projects with artifacts under project roots"
 }
 
@@ -789,7 +847,7 @@ run_hf() {
     if [ "$DRY_RUN" -eq 1 ]; then
       warn "[dry-run] candidate ($sz): $name"
     elif ask "Delete model $c_bold$name$c_reset ($sz)?"; then
-      rm -rf -- "$d" && {
+      remove "$d" && {
         while IFS= read -r b; do [ -n "$b" ] && rm -f -- "$b"; done <<< "$blobs"
         ok "removed ($sz): $name"
       }
@@ -839,12 +897,12 @@ run_devenv() {
     if [ "$DRY_RUN" -eq 1 ]; then
       warn "[dry-run] candidate ($sz + pinned store paths): $(tilde "$d")"
     elif ask "Release devenv environment $c_bold$(tilde "$(dirname "$d")")$c_reset? (state/ is kept)"; then
-      while IFS= read -r e; do rm -rf -- "$e"; done <<< "$list"
+      while IFS= read -r e; do remove "$e"; done <<< "$list"
       ok "released: $(tilde "$d")"
     else
       skip "kept: $(tilde "$d")"
     fi
-  done < <(_devenv_dirs)
+  done < <(spin search "Looking for" "devenv environments" _devenv_dirs)
   [ "$found" -eq 0 ] && skip "no .devenv dirs under: $DEVENV_ROOTS_RAW"
 }
 
@@ -1031,7 +1089,7 @@ run_tfproviders() {
   while IFS= read -r p; do
     found=1
     if in_use "$p"; then skip "in use: $(tilde "$p")"; else ask_rm "$p" "$(tilde "$p")"; fi
-  done < <(_tf_providers)
+  done < <(spin search "Looking for" "Terraform providers" _tf_providers)
   [ "$found" -eq 0 ] && skip "no Terraform providers under project roots"
 }
 
@@ -1079,13 +1137,13 @@ run_orcawt() {
         orca worktree rm --worktree "path:$w" >/dev/null </dev/null && ok "removed via orca: $(tilde "$w")" \
           || warn "orca refused: $(tilde "$w")"
       else
-        git -C "$w" worktree remove "$w" && ok "removed: $(tilde "$w")" \
+        spin compact "Removing" "$(tilde "$w")" git -C "$w" worktree remove "$w" && ok "removed: $(tilde "$w")" \
           || warn "git refused: $(tilde "$w")"
       fi
     else
       skip "kept: $(tilde "$w")"
     fi
-  done < <(_orca_worktrees)
+  done < <(spin search "Looking for" "merged worktrees" _orca_worktrees)
   [ "$found" -eq 0 ] && skip "no clean, merged worktrees under $ORCA_ROOT"
   [ "$use_orca" -eq 0 ] && [ "$found" -eq 1 ] && \
     say "  ${c_dim}note: Orca was not reachable; used 'git worktree remove' (Orca may still list them).${c_reset}"
@@ -1127,7 +1185,7 @@ run_lima() {
     if [ "$DRY_RUN" -eq 1 ]; then
       warn "[dry-run] \$ limactl shell $name sudo fstrim -av   (~$slack reclaimable)"
     elif ask "Run fstrim in Lima VM $c_bold$name$c_reset (~$slack reclaimable)?"; then
-      run_cmd limactl shell "$name" sudo fstrim -av </dev/null
+      run_quiet limactl shell "$name" sudo fstrim -av </dev/null
     else
       skip "kept: $name"
     fi
@@ -1143,7 +1201,7 @@ run_trash() {
   if [ "$DRY_RUN" -eq 1 ]; then
     warn "[dry-run] would empty Trash ($(hkb "$sz"))"
   elif ask "Empty Trash ($(hkb "$sz")) permanently?"; then
-    rm -rf -- "$HOME/.Trash/"* "$HOME/.Trash/".* 2>/dev/null
+    spin compact "Emptying" "Trash" rm -rf -- "$HOME/.Trash/"* "$HOME/.Trash/".* 2>/dev/null
     ok "Trash emptied ($(hkb "$sz"))"
   else
     skip "kept"
@@ -1166,7 +1224,7 @@ level_label() {
 SCAN_JOBS=6
 scan_all() {
   local i=0 next=0 done_n=0 running tick=0 live=0 sz
-  [ -t 1 ] && live=1
+  live=$LIVE
   say ""
   if [ "$live" -eq 1 ]; then printf '\e[?25l'
   else say "${c_dim}Scanning categories (read-only)...${c_reset}"; fi
@@ -1179,7 +1237,8 @@ scan_all() {
     done
     while [ "$next" -lt "$NCATS" ] && [ $(( next - done_n )) -lt "$SCAN_JOBS" ]; do
       # Written under a temporary name so that a visible file is complete.
-      { "scan_${CAT_KEYS[$next]}" > "$WORK_DIR/size.$next.tmp" 2>/dev/null
+      { LIVE=0   # one line for all scans, drawn below
+        "scan_${CAT_KEYS[$next]}" > "$WORK_DIR/size.$next.tmp" 2>/dev/null
         mv "$WORK_DIR/size.$next.tmp" "$WORK_DIR/size.$next"; } < /dev/null &
       next=$(( next + 1 ))
     done
@@ -1415,7 +1474,7 @@ results() {
 # ================================================================
 # Main
 # ================================================================
-trap 'printf "\n"; warn "interrupted."; exit 130' INT
+trap '[ "$LIVE" -eq 1 ] && printf "\r\e[2K"; printf "\n"; warn "interrupted."; exit 130' INT
 
 scan_all
 dashboard
