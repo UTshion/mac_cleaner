@@ -36,7 +36,7 @@
 #
 set -o pipefail
 
-VERSION="0.3.0"
+VERSION="0.4.0"
 
 # ---------- options ----------
 DRY_RUN=0
@@ -213,7 +213,8 @@ project_roots() {
 _src_recent() {
   [ -n "$(find "$1" -maxdepth 4 \
       \( -name node_modules -o -name target -o -name .next -o -name .turbo \
-         -o -name .git -o -name .lake -o -name .venv \) -prune \
+         -o -name .git -o -name .lake -o -name .venv \
+         -o -name 'target-*' -o -name '*-target' \) -prune \
       -o -mtime -"$2" -print 2>/dev/null | head -1)" ]
 }
 
@@ -225,12 +226,19 @@ _git_recent() {
   [ -f "$idx" ] && [ -n "$(find "$idx" -mtime -"$2" -print 2>/dev/null)" ]
 }
 
+# True if cargo wrote anything into <target dir> within <days>. Only files
+# count: merely opening a folder in Finder updates directory mtimes.
+_cargo_recent() {
+  [ -n "$(find "$1" -maxdepth 5 -type f ! -name .DS_Store -mtime -"$2" -print 2>/dev/null | head -1)" ]
+}
+
 # Classify build-artifact dirs under the project roots, once per run.
 # Output lines: <kind>\t<state>\t<path>
 #   kind  = rust | js | lean
 #   state = stale | recent
 # Only dirs that can be positively identified are listed:
-#   rust — target/ with cargo's CACHEDIR.TAG signature
+#   rust — target/ with cargo's CACHEDIR.TAG signature, or a dir of any other
+#          name that cargo created (CARGO_TARGET_DIR / --target-dir)
 #   js   — node_modules/.next/.turbo next to a package.json
 #   lean — .lake/packages/<pkg>/.lake/build (restorable: lake exe cache get)
 artifacts() {
@@ -250,9 +258,15 @@ artifacts() {
           target)
             grep -qs "$CARGO_TAG_SIG" "$p/CACHEDIR.TAG" || continue
             # recent = built recently, or crate sources edited recently
-            if [ -n "$(find "$p" -maxdepth 2 -mtime -"$RUST_STALE_DAYS" -print 2>/dev/null | head -1)" ] \
+            if _cargo_recent "$p" "$RUST_STALE_DAYS" \
                || _src_recent "$parent" "$RUST_STALE_DAYS"; then state=recent; else state=stale; fi
             printf 'rust\t%s\t%s\n' "$state" "$p" >> "$f" ;;
+          CACHEDIR.TAG)
+            # Many tools share the signature line, so require cargo's own marks.
+            # Such dirs are side builds: judge them by their last build alone.
+            grep -qs "created by cargo" "$p" && [ -f "$parent/.rustc_info.json" ] || continue
+            if _cargo_recent "$parent" "$RUST_STALE_DAYS"; then state=recent; else state=stale; fi
+            printf 'rust\t%s\t%s\n' "$state" "$parent" >> "$f" ;;
           node_modules|.next|.turbo)
             [ -f "$parent/package.json" ] || continue
             # node_modules is not touched by normal use, so judge by the project
@@ -263,7 +277,8 @@ artifacts() {
             case "$p" in */.lake/packages/*/.lake/build) printf 'lean\trecent\t%s\n' "$p" >> "$f" ;; esac ;;
         esac
       done < <(find "${roots[@]}" -maxdepth 8 \
-                 \( -name .git -o -name Library \) -prune \
+                 \( -name .git -o -name Library -o -name .fingerprint -o -name incremental \) -prune \
+                 -o -type f -name CACHEDIR.TAG -print \
                  -o -type d \( -name target -o -name node_modules -o -name .next \
                                -o -name .turbo -o -name build \) -prune -print 2>/dev/null)
     fi
@@ -490,12 +505,15 @@ run_go() {
   run_cmd go clean -cache -modcache
 }
 
-add_cat ruststale 2 1 "Rust target/ (stale)" "cargo target/ not built/edited for ${RUST_STALE_DAYS}d+; rebuilt by cargo build"
+add_cat ruststale 2 1 "Rust builds (stale)" "target/ and custom-named cargo dirs not built/edited for ${RUST_STALE_DAYS}d+; rebuilt by cargo build"
 scan_ruststale() { artifact_paths rust stale | du_kb_lines; }
 run_ruststale() {
   local p found=0
-  while IFS= read -r p; do found=1; rm_path "$p"; done < <(artifact_paths rust stale)
-  [ "$found" -eq 0 ] && skip "no stale cargo target/ dirs under project roots"
+  while IFS= read -r p; do
+    found=1
+    if in_use "$p"; then skip "in use: $(tilde "$p")"; else rm_path "$p"; fi
+  done < <(artifact_paths rust stale)
+  [ "$found" -eq 0 ] && skip "no stale cargo build dirs under project roots"
 }
 
 add_cat jsstale 2 1 "JS build artifacts (stale)" "node_modules/.next/.turbo of projects idle ${JS_STALE_DAYS}d+; restored by install/build"
@@ -986,14 +1004,35 @@ run_claudevm() {
   fi
 }
 
-add_cat rustrecent 3 1 "Rust target/ (recent)" "asks per target/; active projects pay a full rebuild"
+add_cat rustrecent 3 1 "Rust builds (recent)" "asks per cargo build dir; active projects pay a full rebuild"
 scan_rustrecent() { artifact_paths rust recent | du_kb_lines; }
 run_rustrecent() {
   local p found=0
   while IFS= read -r p; do
-    found=1; ask_rm "$p" "$(tilde "$p")"
+    found=1
+    if in_use "$p"; then skip "in use: $(tilde "$p")"; else ask_rm "$p" "$(tilde "$p")"; fi
   done < <(artifact_paths rust recent)
-  [ "$found" -eq 0 ] && skip "no recently used cargo target/ dirs"
+  [ "$found" -eq 0 ] && skip "no recently used cargo build dirs"
+}
+
+add_cat tfproviders 3 1 "Terraform providers" "asks per .terraform/providers; restored by 'terraform init' (state is KEPT)"
+_tf_providers() {
+  local r
+  while IFS= read -r r; do
+    # Only the downloaded plugins: .terraform/ itself also holds the backend
+    # configuration and the selected workspace.
+    find "$r" -maxdepth 10 \( -name node_modules -o -name .git -o -name target \) -prune \
+      -o -type d -path '*/.terraform/providers' -prune -print 2>/dev/null
+  done < <(project_roots)
+}
+scan_tfproviders() { _tf_providers | du_kb_lines; }
+run_tfproviders() {
+  local p found=0
+  while IFS= read -r p; do
+    found=1
+    if in_use "$p"; then skip "in use: $(tilde "$p")"; else ask_rm "$p" "$(tilde "$p")"; fi
+  done < <(_tf_providers)
+  [ "$found" -eq 0 ] && skip "no Terraform providers under project roots"
 }
 
 add_cat orcawt 3 1 "Orca worktrees (merged)" "asks per clean worktree merged into origin's default branch (branch is kept)"
@@ -1292,6 +1331,8 @@ order_selected() {
 
 run_selected() {
   local i idx key before after freed lvl_tag
+  say ""
+  say "  ${c_bold}Scan complete.${c_reset} The list above is only an overview; running ${#SELECTED[@]} categories now, once each."
   i=0
   while [ "$i" -lt "${#SELECTED[@]}" ]; do
     idx=${SELECTED[$i]}

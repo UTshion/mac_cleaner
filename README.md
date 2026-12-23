@@ -117,8 +117,10 @@ Everything Level 1–2 touches is re-downloadable or regenerable:
   (their test runner died), run the Chrome main binary with
   `--remote-debugging-port`, *and* use a `rust-headless-chrome-profile`. A
   normal browser never matches.
-- **Stale Rust `target/`** — only dirs carrying cargo's `CACHEDIR.TAG`
-  signature; rebuilt by the next `cargo build`.
+- **Stale Rust builds** — `target/` dirs carrying cargo's `CACHEDIR.TAG`
+  signature, plus custom-named ones (`CARGO_TARGET_DIR` / `--target-dir`, e.g.
+  `target-review`). Custom-named dirs are judged by their last build only.
+  Rebuilt by the next `cargo build`.
 - **Stale JS artifacts** — `node_modules` / `.next` / `.turbo` next to a
   `package.json`; restored by the next install / build.
 
@@ -141,6 +143,8 @@ Level 3 asks item by item because these need judgment:
   use. Quit Claude Desktop first (the script checks).
 - **Recent Rust `target/`** — same detection as above, but the project is in
   use, so deleting means a full rebuild.
+- **Terraform providers** — `.terraform/providers` only; state, backend config
+  and workspace selection are kept. Restore with `terraform init`.
 - **Merged Orca worktrees** — linked worktrees that are clean (no changes, no
   untracked files) and either merged into `origin/<default>` or whose upstream
   branch is gone. Removed via `orca worktree rm` (falls back to
