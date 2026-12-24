@@ -14,6 +14,9 @@ more.
 
 - **Dashboard first** — scans every category (read-only), shows sizes with
   bars, *then* asks what to run.
+- **Shows what it is doing** — measuring, searching and deleting show a progress
+  line on a terminal: a bar with a count when the total is known, else a spinner
+  with the elapsed time. Pipes, logs and CI get plain lines.
 - **Level-based batch cleaning** — pick a level, everything in it runs at once:
 
   | Level | What | Behavior |
@@ -57,7 +60,7 @@ cd mac_cleaner
 | `--level 1\|2\|3` (or `-1`/`-2`/`-3`) | Non-interactive: run levels up to N. |
 | `--keep-generations N` | Preselect the newest N Nix generations to keep (default `1`). |
 | `--keep-days N` | Also preselect generations younger than N days (default `0` = off). |
-| `--no-color` | Plain output. |
+| `--no-color` | Plain output (`NO_COLOR` works too). |
 | `--help` / `--version` | Usage / version. |
 
 In the interactive menu you can also pick individual categories by number
