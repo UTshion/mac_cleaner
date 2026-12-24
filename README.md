@@ -149,10 +149,14 @@ Level 3 asks item by item because these need judgment:
 - **Terraform providers** — `.terraform/providers` only; state, backend config
   and workspace selection are kept. Restore with `terraform init`.
 - **Merged Orca worktrees** — linked worktrees that are clean (no changes, no
-  untracked files) and either merged into `origin/<default>` or whose upstream
-  branch is gone. Removed via `orca worktree rm` (falls back to
-  `git worktree remove`), never `--force`; the branch is kept. Uses local refs
-  only — `git fetch --prune` first for an accurate picture.
+  untracked files) and merged into `origin/<default>`, merged through a GitHub
+  PR whose head is the current commit (covers squash merges; needs `gh`), or
+  whose upstream branch is gone. Worktrees that a running process (terminal,
+  agent, dev server) is using are skipped. Removed via `orca worktree rm` (falls
+  back to `git worktree remove`), never `--force`; the branch is kept, but
+  git-ignored files such as `.env` go with the worktree. The default branch and
+  PRs are looked up on the remote, but nothing is fetched — run
+  `git fetch --prune` first for an accurate picture.
 - **Lean `.lake` package builds** — e.g. mathlib's `.lake/build`; restore with
   `lake exe cache get`.
 - **Lima `fstrim`** — Lima's vz disks are sparse; blocks freed inside the guest
