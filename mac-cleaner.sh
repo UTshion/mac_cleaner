@@ -117,6 +117,7 @@ disk_line() { df -h "$DATA_VOL" | awk 'NR==2{printf "used %s / free %s (%s of %s
 
 # Bar and spinner frames follow "smooth", "searching" and "compacting" from
 # cli-kit (https://github.com/benjilx/cli-kit, MIT, (c) 2026 Ben Gordon).
+# Its license notice is in THIRD_PARTY_NOTICES.md.
 BAR_PART=("" "▏" "▎" "▍" "▌" "▋" "▊" "▉")
 SPIN_SEARCH=("●···" "·●··" "··●·" "···●" "···●" "··●·" "·●··" "●···")
 SPIN_COMPACT=("░░░░" "░░░░" "▒░░ " "▒░░ " "▒▒  " "▒▒  " "▓░  " "▓░  " "█   " "█   " "█   ")

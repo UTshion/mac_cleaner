@@ -168,6 +168,7 @@ Level 3 は判断が必要なため 1 件ずつ確認します:
 
 プログレスバーとスピナーは [cli-kit](https://github.com/benjilx/cli-kit)
 (MIT, © 2026 Ben Gordon) を移植したものです。
+cli-kit の著作権表示とライセンス文は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にあります。
 
 ## ライセンス
 

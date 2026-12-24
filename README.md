@@ -172,6 +172,7 @@ Level 3 asks item by item because these need judgment:
 
 Progress bar and spinner frames are ported from
 [cli-kit](https://github.com/benjilx/cli-kit) (MIT, © 2026 Ben Gordon).
+Its copyright and license notice is included in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
