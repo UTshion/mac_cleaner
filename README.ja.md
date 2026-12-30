@@ -149,8 +149,8 @@ Level 3 は判断が必要なため 1 件ずつ確認します:
   `origin/<default>` にマージ済みのもの、現在のコミットを head とする GitHub の PR が
   マージ済みのもの(スカッシュマージに対応。`gh` が必要)、upstream ブランチが
   削除済みのもの。ターミナル、エージェント、開発サーバーなどのプロセスが使用中の
-  worktree はスキップします。`orca worktree rm`(使えなければ `git worktree remove`)で
-  削除し、`--force` は使いません。ブランチは残りますが、`.env` など git の無視対象の
+  worktree はスキップします。`orca worktree rm` で削除し、Orca が起動していないか
+  リポジトリが Orca に未登録なら `git worktree remove` を使います。`--force` は使いません。ブランチは残りますが、`.env` など git の無視対象の
   ファイルは worktree と一緒に消えます。デフォルトブランチと PR はリモートに
   問い合わせますが、fetch はしません。正確に判定したいときは先に
   `git fetch --prune` を実行してください。

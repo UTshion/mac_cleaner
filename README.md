@@ -152,9 +152,10 @@ Level 3 asks item by item because these need judgment:
   untracked files) and merged into `origin/<default>`, merged through a GitHub
   PR whose head is the current commit (covers squash merges; needs `gh`), or
   whose upstream branch is gone. Worktrees that a running process (terminal,
-  agent, dev server) is using are skipped. Removed via `orca worktree rm` (falls
-  back to `git worktree remove`), never `--force`; the branch is kept, but
-  git-ignored files such as `.env` go with the worktree. The default branch and
+  agent, dev server) is using are skipped. Removed via `orca worktree rm`, or
+  `git worktree remove` if Orca is not running or the repo is not registered in
+  it; never `--force`. The branch is kept, but git-ignored files such as `.env`
+  go with the worktree. The default branch and
   PRs are looked up on the remote, but nothing is fetched — run
   `git fetch --prune` first for an accurate picture.
 - **Lean `.lake` package builds** — e.g. mathlib's `.lake/build`; restore with
