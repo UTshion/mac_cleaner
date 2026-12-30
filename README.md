@@ -150,9 +150,10 @@ Level 3 asks item by item because these need judgment:
   and workspace selection are kept. Restore with `terraform init`.
 - **Merged Orca worktrees** — linked worktrees that are clean (no changes, no
   untracked files) and either merged into `origin/<default>` or whose upstream
-  branch is gone. Removed via `orca worktree rm` (falls back to
-  `git worktree remove`), never `--force`; the branch is kept. Uses local refs
-  only — `git fetch --prune` first for an accurate picture.
+  branch is gone. Removed via `orca worktree rm`, or `git worktree remove`
+  if Orca is not running or the repo is not registered in it; never `--force`.
+  The branch is kept. Uses local refs only — `git fetch --prune` first for an
+  accurate picture.
 - **Lean `.lake` package builds** — e.g. mathlib's `.lake/build`; restore with
   `lake exe cache get`.
 - **Lima `fstrim`** — Lima's vz disks are sparse; blocks freed inside the guest

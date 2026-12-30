@@ -190,6 +190,15 @@ spin() {
   return "$rc"
 }
 
+# find_list <what> <command...> — run a search to the end and print the name of
+# a file with its output. Loops that prompt must read from this file, not from
+# < <(spin ...): there the spinner keeps running and wipes the prompt line.
+find_list() {
+  local what="$1" f="$WORK_DIR/list"; shift
+  spin search "Looking for" "$what" "$@" > "$f"
+  printf '%s' "$f"
+}
+
 # remove <path...> — rm -rf with a spinner while it runs. Returns rm's status.
 remove() { spin compact "Removing" "$1" rm -rf -- "$@"; }
 
@@ -888,7 +897,8 @@ scan_devenv() {
   _devenv_dirs | while IFS= read -r d; do _devenv_disposable "$d"; done | du_kb_lines
 }
 run_devenv() {
-  local d e list sz found=0
+  local d e list sz found=0 dirs
+  dirs=$(find_list "devenv environments" _devenv_dirs)
   while IFS= read -r d; do
     list=$(_devenv_disposable "$d")
     [ -n "$list" ] || continue
@@ -902,7 +912,7 @@ run_devenv() {
     else
       skip "kept: $(tilde "$d")"
     fi
-  done < <(spin search "Looking for" "devenv environments" _devenv_dirs)
+  done < "$dirs"
   [ "$found" -eq 0 ] && skip "no .devenv dirs under: $DEVENV_ROOTS_RAW"
 }
 
@@ -1085,11 +1095,12 @@ _tf_providers() {
 }
 scan_tfproviders() { _tf_providers | du_kb_lines; }
 run_tfproviders() {
-  local p found=0
+  local p found=0 dirs
+  dirs=$(find_list "Terraform providers" _tf_providers)
   while IFS= read -r p; do
     found=1
     if in_use "$p"; then skip "in use: $(tilde "$p")"; else ask_rm "$p" "$(tilde "$p")"; fi
-  done < <(spin search "Looking for" "Terraform providers" _tf_providers)
+  done < "$dirs"
   [ "$found" -eq 0 ] && skip "no Terraform providers under project roots"
 }
 
@@ -1123,27 +1134,42 @@ _orca_worktrees() { # prints: <reason>\t<path>
   done
 }
 scan_orcawt() { _orca_worktrees | cut -f2 | du_kb_lines; }
+# Remove one worktree. Never --force: git refuses if anything changed since the
+# scan. Orca only knows worktrees of repos that are registered in it; for the
+# others it answers selector_not_found, and git removes them instead.
+_rm_worktree() { # <path> <use-orca 0|1>
+  local w="$1" t out via="git"
+  t=$(tilde "$w")
+  if [ "$2" -eq 1 ]; then
+    if out=$(spin compact "Removing" "$t" orca worktree rm --worktree "path:$w" 2>&1 </dev/null); then
+      ok "removed via orca: $t"; return
+    fi
+    case "$out" in
+      *selector_not_found*) via="git, not registered in Orca" ;;
+      *) warn "orca refused: $t"; printf '%s\n' "$out" | sed 's/^/      /'; return 1 ;;
+    esac
+  fi
+  if out=$(spin compact "Removing" "$t" git -C "$w" worktree remove "$w" 2>&1 </dev/null); then
+    ok "removed ($via): $t"
+  else
+    warn "git refused: $t"; printf '%s\n' "$out" | sed 's/^/      /'; return 1
+  fi
+}
 run_orcawt() {
-  local reason w sz found=0 use_orca=0
+  local reason w sz found=0 use_orca=0 list
   have orca && orca status >/dev/null 2>&1 </dev/null && use_orca=1
+  list=$(find_list "merged worktrees" _orca_worktrees)
   while IFS=$'\t' read -r reason w; do
     found=1
     sz=$(hkb "$(du_kb "$w")")
     if [ "$DRY_RUN" -eq 1 ]; then
       warn "[dry-run] candidate ($sz, $reason): $(tilde "$w")"
     elif ask "Remove worktree $c_bold$(tilde "$w")$c_reset ($sz, $reason)?"; then
-      # Not --force: git refuses if anything changed since the scan.
-      if [ "$use_orca" -eq 1 ]; then
-        orca worktree rm --worktree "path:$w" >/dev/null </dev/null && ok "removed via orca: $(tilde "$w")" \
-          || warn "orca refused: $(tilde "$w")"
-      else
-        spin compact "Removing" "$(tilde "$w")" git -C "$w" worktree remove "$w" && ok "removed: $(tilde "$w")" \
-          || warn "git refused: $(tilde "$w")"
-      fi
+      _rm_worktree "$w" "$use_orca"
     else
       skip "kept: $(tilde "$w")"
     fi
-  done < <(spin search "Looking for" "merged worktrees" _orca_worktrees)
+  done < "$list"
   [ "$found" -eq 0 ] && skip "no clean, merged worktrees under $ORCA_ROOT"
   [ "$use_orca" -eq 0 ] && [ "$found" -eq 1 ] && \
     say "  ${c_dim}note: Orca was not reachable; used 'git worktree remove' (Orca may still list them).${c_reset}"

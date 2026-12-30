@@ -147,9 +147,10 @@ Level 3 は判断が必要なため 1 件ずつ確認します:
   設定、選択中の workspace は残します。`terraform init` で復元できます。
 - **マージ済みの Orca worktree** — 変更も未追跡ファイルもない worktree のうち、
   `origin/<default>` にマージ済みか、upstream ブランチが削除済みのもの。
-  `orca worktree rm`(使えなければ `git worktree remove`)で削除し、`--force` は
-  使いません。ブランチは残ります。ローカルの ref だけで判定するので、正確に
-  判定したいときは先に `git fetch --prune` を実行してください。
+  `orca worktree rm` で削除し、Orca が起動していないかリポジトリが Orca に未登録なら
+  `git worktree remove` を使います。`--force` は使いません。ブランチは
+  残ります。ローカルの ref だけで判定するので、正確に判定したいときは先に
+  `git fetch --prune` を実行してください。
 - **Lean の `.lake` パッケージビルド** — mathlib の `.lake/build` など。
   `lake exe cache get` で復元できます。
 - **Lima の `fstrim`** — Lima の vz ディスクは sparse 形式で、VM 内で解放したブロックは
