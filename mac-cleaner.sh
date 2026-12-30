@@ -244,11 +244,17 @@ trap _cleanup EXIT
 
 _open_files() { lsof -w -n -P -u "$(id -u)" -Fn 2>/dev/null | sed -n 's/^n//p'; }
 # Paths of all files this user's processes have open, listed once per run.
-# in_use <dir> is true if any of them is inside <dir>.
+# in_use <dir> is true if any of them is <dir> itself (e.g. a shell's working
+# directory) or inside it.
 in_use() {
-  local f="$WORK_DIR/openfiles"
-  [ -f "$f" ] || spin search "Checking" "open files" _open_files > "$f"
-  D="$1/" awk 'index($0, ENVIRON["D"]) == 1 { found = 1; exit } END { exit !found }' "$f"
+  local f="$WORK_DIR/openfiles" tmp
+  if [ ! -f "$f" ]; then
+    # Scans run in parallel, so publish the list only once it is complete.
+    tmp=$(mktemp "$f.XXXXXX") || return 0
+    spin search "Checking" "open files" _open_files > "$tmp"
+    mv "$tmp" "$f"
+  fi
+  D="$1" awk '{ d = ENVIRON["D"] } $0 == d || index($0, d "/") == 1 { found = 1; exit } END { exit !found }' "$f"
 }
 
 PROJECT_ROOTS_RAW="${MAC_CLEANER_PROJECT_ROOTS:-$HOME/workspace:$HOME/orca/workspaces:$HOME/dev}"
@@ -1096,24 +1102,63 @@ run_tfproviders() {
 add_cat orcawt 3 1 "Orca worktrees (merged)" "asks per clean worktree merged into origin's default branch (branch is kept)"
 ORCA_ROOT="${MAC_CLEANER_ORCA_ROOT:-$HOME/orca/workspaces}"
 # Candidates: linked (non-main) git worktrees, on a branch that is not the
-# default branch, with NO uncommitted/untracked changes, and either
+# default branch, with NO uncommitted/untracked changes, and one of
 #   - HEAD is an ancestor of origin/<default>  ("merged"), or
-#   - the upstream branch was deleted on the remote ("upstream gone", typical
-#     after a squash merge — shown so you can judge before saying yes).
-# Uses only local refs (no fetch); run `git fetch --prune` first for accuracy.
+#   - GitHub has a merged PR into <default> whose head is exactly HEAD (squash
+#     and rebase merges; needs an authenticated gh), or
+#   - the upstream branch was deleted on the remote ("upstream gone" — shown so
+#     you can judge before saying yes).
+# Asks the remote for its default branch and for PRs, but never fetches; run
+# `git fetch --prune` first for accuracy.
+
+# _net <cmd...> — run a network command that can neither prompt nor hang.
+_net() {
+  GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 SSH_ASKPASS_REQUIRE=force \
+    SSH_ASKPASS=/usr/bin/false GIT_ASKPASS=/usr/bin/false \
+    perl -e 'alarm shift; exec @ARGV or exit 127' 10 "$@" 2>/dev/null </dev/null
+}
+# origin/<default> as the remote reports it. refs/remotes/origin/HEAD is only a
+# snapshot from clone time, so it is just the offline fallback. Cached per repo.
+_origin_default() { # <worktree>
+  local key f d
+  key=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | cksum | tr ' ' '-')
+  f="$WORK_DIR/default.$key"
+  if [ ! -f "$f" ]; then
+    d=$(_net git -C "$1" ls-remote --symref origin HEAD | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|origin/\1|p')
+    [ -n "$d" ] || d=$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+    printf '%s\n' "${d:-origin/main}" > "$f"
+  fi
+  cat "$f"
+}
+# Number of a merged PR from <branch> into <base> whose head is exactly HEAD.
+# The commit must match, so work added after the merge is never overlooked.
+_merged_pr() { # <worktree> <branch> <base>
+  local head f
+  have gh || return 1
+  head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || return 1
+  f="$WORK_DIR/pr.$head.$(printf '%s %s' "$2" "$3" | cksum | tr ' ' '-')"
+  if [ ! -f "$f" ]; then
+    (cd "$1" && _net gh pr list --head "$2" --base "$3" --state merged \
+      --json number,headRefOid --jq '.[] | "\(.headRefOid) \(.number)"') \
+      | awk -v h="$head" '$1 == h { print $2; exit }' > "$f"
+  fi
+  [ -s "$f" ] && cat "$f"
+}
 _orca_worktrees() { # prints: <reason>\t<path>
   [ -d "$ORCA_ROOT" ] || return 0
-  local w b def reason
+  local w b def reason pr
   for w in "$ORCA_ROOT"/*/*/; do
     w="${w%/}"
     [ -f "$w/.git" ] || continue                       # linked worktree only
     b=$(git -C "$w" branch --show-current 2>/dev/null); [ -n "$b" ] || continue
-    def=$(git -C "$w" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || def=origin/main
+    [ -z "$(git -C "$w" status --porcelain 2>/dev/null)" ] || continue
+    def=$(_origin_default "$w")
     git -C "$w" rev-parse -q --verify "$def" >/dev/null 2>&1 || continue
     [ "$b" = "${def#origin/}" ] && continue
-    [ -z "$(git -C "$w" status --porcelain 2>/dev/null)" ] || continue
     if git -C "$w" merge-base --is-ancestor HEAD "$def" 2>/dev/null; then
       reason="merged into $def"
+    elif pr=$(_merged_pr "$w" "$b" "${def#origin/}"); then
+      reason="PR #$pr merged into $def"
     elif [ "$(git -C "$w" for-each-ref --format='%(upstream:track)' "refs/heads/$b" 2>/dev/null)" = "[gone]" ]; then
       reason="upstream gone"
     else
@@ -1122,16 +1167,30 @@ _orca_worktrees() { # prints: <reason>\t<path>
     printf '%s\t%s\n' "$reason" "$w"
   done
 }
-scan_orcawt() { _orca_worktrees | cut -f2 | du_kb_lines; }
+# lsof reports physical paths, so resolve symlinks before comparing.
+_wt_in_use() { in_use "$(cd "$1" 2>/dev/null && pwd -P)"; }
+scan_orcawt() {
+  local reason w
+  while IFS=$'\t' read -r reason w; do
+    _wt_in_use "$w" || printf '%s\n' "$w"
+  done < <(_orca_worktrees) | du_kb_lines
+}
 run_orcawt() {
-  local reason w sz found=0 use_orca=0
+  local reason w sz found=0 removable=0 use_orca=0
   have orca && orca status >/dev/null 2>&1 </dev/null && use_orca=1
+  rm -f "$WORK_DIR/openfiles"   # sessions may have started or ended since the scan
   while IFS=$'\t' read -r reason w; do
     found=1
+    if _wt_in_use "$w"; then
+      skip "in use ($reason): $(tilde "$w") — close its terminals/agents first"; continue
+    fi
+    removable=1
     sz=$(hkb "$(du_kb "$w")")
     if [ "$DRY_RUN" -eq 1 ]; then
       warn "[dry-run] candidate ($sz, $reason): $(tilde "$w")"
     elif ask "Remove worktree $c_bold$(tilde "$w")$c_reset ($sz, $reason)?"; then
+      rm -f "$WORK_DIR/openfiles"   # the prompt may have been open for a while
+      if _wt_in_use "$w"; then skip "now in use, kept: $(tilde "$w")"; continue; fi
       # Not --force: git refuses if anything changed since the scan.
       if [ "$use_orca" -eq 1 ]; then
         orca worktree rm --worktree "path:$w" >/dev/null </dev/null && ok "removed via orca: $(tilde "$w")" \
@@ -1145,7 +1204,7 @@ run_orcawt() {
     fi
   done < <(spin search "Looking for" "merged worktrees" _orca_worktrees)
   [ "$found" -eq 0 ] && skip "no clean, merged worktrees under $ORCA_ROOT"
-  [ "$use_orca" -eq 0 ] && [ "$found" -eq 1 ] && \
+  [ "$use_orca" -eq 0 ] && [ "$removable" -eq 1 ] && \
     say "  ${c_dim}note: Orca was not reachable; used 'git worktree remove' (Orca may still list them).${c_reset}"
 }
 
