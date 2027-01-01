@@ -60,11 +60,26 @@ cd mac_cleaner
 | `--level 1\|2\|3` (or `-1`/`-2`/`-3`) | Non-interactive: run levels up to N. |
 | `--keep-generations N` | Preselect the newest N Nix generations to keep (default `1`). |
 | `--keep-days N` | Also preselect generations younger than N days (default `0` = off). |
+| `--lang ja\|en\|auto` | Language of the messages (default `auto`, see [Language](#language)). |
 | `--no-color` | Plain output (`NO_COLOR` works too). |
 | `--help` / `--version` | Usage / version. |
 
 In the interactive menu you can also pick individual categories by number
 (`c` → `1,3,10`) and toggle dry-run on the fly (`d`).
+
+## Language
+
+Messages appear in Japanese or English. The first of these that names a language
+decides:
+
+1. `--lang ja` or `--lang en`
+2. the environment variable `MAC_CLEANER_LANG` (`ja`, `en` or `auto`)
+3. the locale: `LC_ALL`, `LC_MESSAGES`, then `LANG` (`LANGUAGE` takes precedence
+   over them, except in the `C` locale)
+4. the first language in System Settings, when no locale is set
+
+Any other language gets English. Only the text changes: answers such as `y`,
+category numbers, options and exit codes are the same in both languages.
 
 ## Choosing which Nix generations to keep
 
@@ -87,6 +102,7 @@ You cannot roll back to a deleted generation.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
+| `MAC_CLEANER_LANG` | `auto` | Language of the messages: `ja`, `en` or `auto`. |
 | `MAC_CLEANER_NIX_KEEP` / `MAC_CLEANER_NIX_KEEP_DAYS` | `1` / `0` | Defaults for `--keep-generations` / `--keep-days`. |
 | `MAC_CLEANER_DEVENV_ROOT` | same as `MAC_CLEANER_PROJECT_ROOTS` | `:`-separated roots scanned for project `.devenv` dirs (Nix GC roots). |
 | `MAC_CLEANER_PROJECT_ROOTS` | `$HOME/workspace:$HOME/orca/workspaces:$HOME/dev` | `:`-separated roots scanned for build artifacts (Rust / JS / Lean). |
