@@ -29,8 +29,12 @@
 #   ./mac-cleaner.sh --keep-generations 3   # preselect the newest 3 Nix
 #                                     # generations to keep (default: 1)
 #   ./mac-cleaner.sh --keep-days 7    # also keep generations younger than 7 days
+#   ./mac-cleaner.sh --lang ja        # show it in Japanese (ja, en or auto)
 #   ./mac-cleaner.sh --no-color
 #   ./mac-cleaner.sh --help
+#
+# Language: --lang, else MAC_CLEANER_LANG, else the locale (LC_ALL, LC_MESSAGES,
+# LANG), else the macOS language. Japanese and English; anything else is English.
 #
 # License: MIT. See LICENSE.
 #
@@ -45,6 +49,89 @@ USE_COLOR=1
 NIX_KEEP="${MAC_CLEANER_NIX_KEEP:-1}"            # newest N generations to keep
 NIX_KEEP_DAYS="${MAC_CLEANER_NIX_KEEP_DAYS:-0}"  # also keep younger than N days
 
+# ---------- language ----------
+# Messages are written in pairs, English first: say "Hello" "こんにちは".
+# Only what people read is translated: answers (y, a, q ...), category numbers
+# and exit codes are the same in both languages.
+
+# lang_of <value> — ja or en. Fails when the value leaves the choice open.
+lang_of() {
+  case "$1" in
+    ''|[Aa][Uu][Tt][Oo]) return 1 ;;
+    [Jj][Aa]|[Jj][Aa][-_.@]*|[Jj]apanese*) echo ja ;;
+    *) echo en ;;
+  esac
+}
+system_lang() {
+  local v="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+  case "$v" in
+    C|C.*|POSIX) echo en; return ;;
+    ?*) lang_of "${LANGUAGE%%:*}" || lang_of "$v"; return ;;
+  esac
+  # No locale at all, e.g. started by launchd: the first language in System Settings.
+  lang_of "$(defaults read -g AppleLanguages 2>/dev/null | sed -n 's/^[[:space:]]*"\{0,1\}\([A-Za-z][A-Za-z-]*\).*/\1/p' | head -n 1)" \
+    || echo en
+}
+# Looked up before the other options, so that their errors are translated too.
+LANG_OPT=auto; v=
+for arg in "$@"; do
+  if [ "$v" = --lang ]; then LANG_OPT="$arg"; v=; continue; fi
+  case "$arg" in --lang) v=--lang ;; --lang=*) LANG_OPT="${arg#*=}" ;; esac
+done
+UI_LANG=$(lang_of "$LANG_OPT" || lang_of "${MAC_CLEANER_LANG:-}" || system_lang)
+
+# pick_text <English> [Japanese] — puts the one to show into TEXT.
+pick_text() { TEXT="$1"; if [ "$UI_LANG" = ja ] && [ $# -gt 1 ]; then TEXT="$2"; fi; }
+L() { pick_text "$@"; printf '%s' "$TEXT"; }
+die() { pick_text "$@"; printf '%s\n' "$TEXT" >&2; exit 2; }
+
+usage() {
+  if [ "$UI_LANG" != ja ]; then
+    # Print the leading comment block (everything up to the first non-# line).
+    awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"
+    return
+  fi
+  cat <<'USAGE'
+
+mac-cleaner.sh — macOS のディスク容量を空ける（開発者向け、レベル別、対話式）
+
+wsl_cleaner (https://github.com/UTshion/wsl_cleaner) の姉妹版で、Nix、
+OrbStack/Docker、uv、Hugging Face のモデル、JS のパッケージマネージャ、Xcode
+などを使う macOS の開発マシン向けです。
+
+特徴:
+  - レベル別にまとめて掃除します。
+      レベル 1  安全  再生成できるキャッシュ、ヘッドレス Chrome の残骸
+      レベル 2  中間  Docker/OrbStack、Nix の GC と optimise、Go のキャッシュ、
+                      放置されたビルド成果物（Rust の target/、JS）
+      レベル 3  強め  1 件ずつ確認（Nix の旧世代、Hugging Face のモデル、
+                      最近の target/、Orca の worktree など）
+  - Nix の GC は必ず最後に実行し、ほかの項目で参照が外れた分も回収します。
+  - 先に全項目のサイズを測って一覧を出し、そのあとで何を実行するかを聞きます。
+  - --dry-run は内容を見せるだけで、削除も質問もしません。
+  - sudo を使うのは「Nix の旧世代」（レベル 3）だけで、先に確認します。
+    見つからない対象は飛ばすので、何度実行しても問題ありません。
+
+使い方:
+  ./mac-cleaner.sh                  # 対話式: 一覧を見てレベルを選ぶ
+  ./mac-cleaner.sh --dry-run        # 内容を見るだけ（全レベル）
+  ./mac-cleaner.sh --level 1        # 質問なしでレベル 1 を実行
+  ./mac-cleaner.sh --level 2        # 質問なしでレベル 1 と 2 を実行
+  ./mac-cleaner.sh --level 3        # 1 と 2 はまとめて、3 は 1 件ずつ確認
+  ./mac-cleaner.sh --keep-generations 3   # 新しい順に 3 つの Nix 世代を
+                                    # 残す選択にしておく（既定は 1）
+  ./mac-cleaner.sh --keep-days 7    # 7 日以内の世代も残す選択にしておく
+  ./mac-cleaner.sh --lang en        # 英語で表示する（ja、en、auto）
+  ./mac-cleaner.sh --no-color       # 色を付けない
+  ./mac-cleaner.sh --help
+
+表示する言語: --lang、環境変数 MAC_CLEANER_LANG、ロケール（LC_ALL、LC_MESSAGES、
+LANG）、macOS の言語設定の順に決めます。日本語と英語に対応し、それ以外は英語です。
+
+ライセンス: MIT（LICENSE を参照）
+USAGE
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
@@ -55,20 +142,20 @@ while [ $# -gt 0 ]; do
     --keep-generations=*) NIX_KEEP="${1#*=}" ;;
     --keep-days)   shift; NIX_KEEP_DAYS="${1:-}" ;;
     --keep-days=*) NIX_KEEP_DAYS="${1#*=}" ;;
+    --lang)   shift; lang_arg="${1:-}"
+              case "$lang_arg" in ja|en|auto) ;; *) die "--lang must be ja, en or auto" "--lang には ja、en、auto のどれかを指定してください" ;; esac ;;
+    --lang=*) case "${1#*=}" in ja|en|auto) ;; *) die "--lang must be ja, en or auto" "--lang には ja、en、auto のどれかを指定してください" ;; esac ;;
     --no-color) USE_COLOR=0 ;;
     --version) echo "mac-cleaner $VERSION"; exit 0 ;;
-    -h|--help)
-      # Print the leading comment block (everything up to the first non-# line).
-      awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"
-      exit 0 ;;
-    *) echo "Unknown argument: $1 (see --help)" >&2; exit 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "Unknown argument: $1 (see --help)" "不明な引数です: ${1}（--help を参照）" ;;
   esac
   shift
 done
 
-case "$RUN_LEVEL" in 0|1|2|3) : ;; *) echo "--level must be 1, 2 or 3" >&2; exit 2 ;; esac
-case "$NIX_KEEP" in ''|0*|*[!0-9]*) echo "--keep-generations must be a positive integer" >&2; exit 2 ;; esac
-case "$NIX_KEEP_DAYS" in ''|*[!0-9]*) echo "--keep-days must be a non-negative integer" >&2; exit 2 ;; esac
+case "$RUN_LEVEL" in 0|1|2|3) : ;; *) die "--level must be 1, 2 or 3" "--level には 1、2、3 のどれかを指定してください" ;; esac
+case "$NIX_KEEP" in ''|0*|*[!0-9]*) die "--keep-generations must be a positive integer" "--keep-generations には 1 以上の整数を指定してください" ;; esac
+case "$NIX_KEEP_DAYS" in ''|*[!0-9]*) die "--keep-days must be a non-negative integer" "--keep-days には 0 以上の整数を指定してください" ;; esac
 
 # ---------- display helpers ----------
 if [ -t 1 ] && [ "$USE_COLOR" -eq 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -79,14 +166,21 @@ else
   c_reset=; c_bold=; c_dim=; c_grn=; c_ylw=; c_red=; c_cyn=; c_mag=; c_blu=
 fi
 
-say()  { printf '%s\n' "$*"; }
-ok()   { printf '  %s[ok]%s %s\n'  "$c_grn" "$c_reset" "$*"; }
-skip() { printf '  %s[--]%s %s\n'  "$c_dim" "$c_reset" "$*"; }
-warn() { printf '  %s[!]%s %s\n'   "$c_ylw" "$c_reset" "$*"; }
+# Each takes the text in English and, when it differs, in Japanese.
+say()  { pick_text "$@"; printf '%s\n' "$TEXT"; }
+ok()   { pick_text "$@"; printf '  %s[ok]%s %s\n'  "$c_grn" "$c_reset" "$TEXT"; }
+skip() { pick_text "$@"; printf '  %s[--]%s %s\n'  "$c_dim" "$c_reset" "$TEXT"; }
+warn() { pick_text "$@"; printf '  %s[!]%s %s\n'   "$c_ylw" "$c_reset" "$TEXT"; }
 rule() { printf '%s%s%s\n' "$c_dim" "──────────────────────────────────────────────────────────────" "$c_reset"; }
 hdr()  { printf '\n%s── %s ──%s\n' "$c_bold$c_cyn" "$*" "$c_reset"; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Columns that <text> takes on the terminal: Japanese characters are 3 bytes in
+# UTF-8 and two columns wide. Counted in bytes, so the locale does not matter.
+text_width() { local LC_ALL=C a; a="${1//[! -~]/}"; printf '%s' $(( ${#a} + (${#1} - ${#a}) * 2 / 3 )); }
+# pad <text> <columns> — text filled up with spaces on the right.
+pad() { local n=$(( $2 - $(text_width "$1") )); [ "$n" -gt 0 ] || n=0; printf '%s%*s' "$1" "$n" ''; }
 
 # Human-readable size from KiB.
 hkb() {
@@ -103,7 +197,7 @@ du_kb() {
   local total=0 p sz
   for p in "$@"; do
     [ -e "$p" ] || continue
-    sz=$(spin search "Measuring" "$p" du -sk "$p" 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    sz=$(spin search "$(L Measuring 計測中)" "$p" du -sk "$p" 2>/dev/null | awk '{s+=$1} END{print s+0}')
     total=$(( total + sz ))
   done
   echo "$total"
@@ -113,7 +207,10 @@ du_kb() {
 DATA_VOL=/System/Volumes/Data
 [ -d "$DATA_VOL" ] || DATA_VOL=/
 avail_kb() { df -k "$DATA_VOL" | awk 'NR==2{print $4}'; }
-disk_line() { df -h "$DATA_VOL" | awk 'NR==2{printf "used %s / free %s (%s of %s)", $3, $4, $5, $2}'; }
+disk_line() {
+  df -h "$DATA_VOL" | awk -v f="$(L 'used %s / free %s (%s of %s)' '使用 %s / 空き %s（使用率 %s、全体 %s）')" \
+    'NR==2{printf f, $3, $4, $5, $2}'
+}
 
 # Bar and spinner frames follow "smooth", "searching" and "compacting" from
 # cli-kit (https://github.com/benjilx/cli-kit, MIT, (c) 2026 Ben Gordon).
@@ -160,7 +257,7 @@ fit() {
 spin() {
   local kind="$1" label="$2" detail="$3"; shift 3
   if [ "$LIVE" -eq 0 ]; then ( "$@" ); return; fi
-  local pid rc i=0 cols count="" t0=$SECONDS frames
+  local pid rc i=0 cols count="" t0=$SECONDS frames lw
   # A background job ignores Ctrl+C by default; the command must still get it.
   { trap - INT; "$@"; } 3>&- &
   pid=$!
@@ -171,12 +268,13 @@ spin() {
       *)      frames=("${SPIN_COMPACT[@]}") ;;
     esac
     cols=$(stty size <&3 2>/dev/null | cut -d' ' -f2); [ "${cols:-0}" -gt 0 ] || cols=80
+    lw=$(text_width "$label")
     if [ "$STEPS" -gt 1 ]; then
-      i=$(( cols - ${#label} - 32 )); [ "$i" -gt 26 ] && i=26; [ "$i" -lt 8 ] && i=8
+      i=$(( cols - lw - 32 )); [ "$i" -gt 26 ] && i=26; [ "$i" -lt 8 ] && i=8
       count="$c_cyn$(draw_bar $(( STEP - 1 )) "$STEPS" "$i")$c_reset  $STEP/$STEPS"
-      detail=$(fit "$detail" $(( cols - ${#label} - i - 2 * ${#STEPS} - 15 )))
+      detail=$(fit "$detail" $(( cols - lw - i - 2 * ${#STEPS} - 15 )))
     else
-      detail=$(fit "$detail" $(( cols - ${#label} - 20 )))
+      detail=$(fit "$detail" $(( cols - lw - 20 )))
     fi
     i=0
     while kill -0 "$pid" 2>/dev/null; do
@@ -196,28 +294,29 @@ spin() {
 # < <(spin ...): there the spinner keeps running and wipes the prompt line.
 find_list() {
   local what="$1" f="$WORK_DIR/list"; shift
-  spin search "Looking for" "$what" "$@" > "$f"
+  spin search "$(L "Looking for" 検索中)" "$what" "$@" > "$f"
   printf '%s' "$f"
 }
 
 # remove <path...> — rm -rf with a spinner while it runs. Returns rm's status.
-remove() { spin compact "Removing" "$1" rm -rf -- "$@"; }
+remove() { spin compact "$(L Removing 削除中)" "$1" rm -rf -- "$@"; }
 
-# ask "question?" — y/N prompt from the terminal. Never called in dry-run.
+# ask "question?" ["質問"] — y/N prompt from the terminal. Never called in dry-run.
 ask() {
-  local ans
-  if [ ! -e /dev/tty ]; then warn "no TTY; skipping prompt: $1"; return 1; fi
-  printf '  %s?%s %s [y/N] ' "$c_ylw" "$c_reset" "$1" > /dev/tty
+  local ans q
+  pick_text "$@"; q="$TEXT"
+  if [ ! -e /dev/tty ]; then warn "no TTY; skipping prompt: $q" "端末がないため、確認を飛ばします: $q"; return 1; fi
+  printf '  %s?%s %s [y/N] ' "$c_ylw" "$c_reset" "$q" > /dev/tty
   read -r ans < /dev/tty || return 1
   [[ "$ans" =~ ^[Yy]$ ]]
 }
 
 rm_path() {
   local p="$1" sz
-  if [ ! -e "$p" ]; then skip "not present: $p"; return; fi
+  if [ ! -e "$p" ]; then skip "not present: $p" "ありません: $p"; return; fi
   sz=$(hkb "$(du_kb "$p")")
-  if [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] would remove ($sz): $p"; return; fi
-  remove "$p" && ok "removed ($sz): $p"
+  if [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] would remove ($sz): $p" "[dry-run] 削除対象 ($sz): $p"; return; fi
+  remove "$p" && ok "removed ($sz): $p" "削除しました ($sz): $p"
 }
 
 run_cmd() {
@@ -232,7 +331,7 @@ run_quiet() {
   if [ "$DRY_RUN" -eq 1 ] || [ "$LIVE" -eq 0 ]; then run_cmd "$@"; return; fi
   local out rc
   printf '  %s$ %s%s\n' "$c_dim" "$*" "$c_reset"
-  out=$(spin compact "Running" "$*" "$@" 2>&1); rc=$?
+  out=$(spin compact "$(L Running 実行中)" "$*" "$@" 2>&1); rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
   return "$rc"
 }
@@ -261,7 +360,7 @@ in_use() {
   if [ ! -f "$f" ]; then
     # Scans run in parallel, so publish the list only once it is complete.
     tmp=$(mktemp "$f.XXXXXX") || return 0
-    spin search "Checking" "open files" _open_files > "$tmp"
+    spin search "$(L Checking 確認中)" "$(L "open files" 使用中のファイル)" _open_files > "$tmp"
     mv "$tmp" "$f"
   fi
   D="$1" awk '{ d = ENVIRON["D"] } $0 == d || index($0, d "/") == 1 { found = 1; exit } END { exit !found }' "$f"
@@ -371,17 +470,19 @@ du_kb_lines() {
 tilde() {
   case "$1" in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac
 }
+skip_in_use() { skip "in use: $(tilde "$1")" "使用中: $(tilde "$1")"; }
 
-# ask_rm <path> <label> [hint] — Level-3 style per-item removal.
+# ask_rm <path> <label> [hint] [hint in Japanese] — Level-3 style per-item removal.
 ask_rm() {
-  local p="$1" label="$2" hint="${3:-}" sz
+  local p="$1" label="$2" hint="" sz
+  if [ $# -gt 2 ]; then shift 2; hint=" $(L "$@")"; fi
   sz=$(hkb "$(du_kb "$p")")
   if [ "$DRY_RUN" -eq 1 ]; then
-    warn "[dry-run] candidate ($sz): $label"
-  elif ask "Remove $c_bold$label$c_reset ($sz)?${hint:+ $hint}"; then
-    remove "$p" && ok "removed ($sz): $label"
+    warn "[dry-run] candidate ($sz): $label" "[dry-run] 候補 ($sz): $label"
+  elif ask "Remove $c_bold$label$c_reset ($sz)?$hint" "$c_bold$label$c_reset ($sz) を削除しますか？$hint"; then
+    remove "$p" && ok "removed ($sz): $label" "削除しました ($sz): $label"
   else
-    skip "kept: $label"
+    skip "kept: $label" "残しました: $label"
   fi
 }
 
@@ -393,39 +494,43 @@ ask_rm() {
 # ================================================================
 CAT_KEYS=(); CAT_LEVELS=(); CAT_NAMES=(); CAT_DESCS=(); CAT_COUNT=(); CAT_SIZES=()
 
-add_cat() { # <key> <level> <count-in-total> <name> <desc>
+add_cat() { # <key> <level> <count-in-total> <name> <desc> <name in Japanese> <desc in Japanese>
   CAT_KEYS[${#CAT_KEYS[@]}]="$1"
   CAT_LEVELS[${#CAT_LEVELS[@]}]="$2"
   CAT_COUNT[${#CAT_COUNT[@]}]="$3"
-  CAT_NAMES[${#CAT_NAMES[@]}]="$4"
-  CAT_DESCS[${#CAT_DESCS[@]}]="$5"
+  CAT_NAMES[${#CAT_NAMES[@]}]=$(L "$4" "$6")
+  CAT_DESCS[${#CAT_DESCS[@]}]=$(L "$5" "$7")
   CAT_SIZES[${#CAT_SIZES[@]}]=0
 }
 
 # ---------------- Level 1 — safe (regenerable caches) ----------------
 
-add_cat uv 1 1 "uv cache" "Python package cache; re-fetched by uv on demand"
+add_cat uv 1 1 "uv cache" "Python package cache; re-fetched by uv on demand" \
+  "uv のキャッシュ" "Python パッケージのキャッシュ。必要になれば uv が取り直します"
 scan_uv() { du_kb "$HOME/.cache/uv"; }
 run_uv() {
   if have uv; then run_quiet uv cache clean
   else rm_path "$HOME/.cache/uv"; fi
 }
 
-add_cat npm 1 1 "npm cache" "restored automatically on next npm install"
+add_cat npm 1 1 "npm cache" "restored automatically on next npm install" \
+  "npm のキャッシュ" "次の npm install で自動的に戻ります"
 scan_npm() { du_kb "$HOME/.npm"; }
 run_npm() {
   if have npm; then run_quiet npm cache clean --force
   else rm_path "$HOME/.npm/_cacache"; fi
 }
 
-add_cat bun 1 1 "bun install cache" "restored automatically on next bun install"
+add_cat bun 1 1 "bun install cache" "restored automatically on next bun install" \
+  "bun のキャッシュ" "次の bun install で自動的に戻ります"
 scan_bun() { du_kb "$HOME/.bun/install/cache"; }
 run_bun() {
   if have bun; then run_quiet bun pm cache rm
   else rm_path "$HOME/.bun/install/cache"; fi
 }
 
-add_cat pnpm 1 1 "pnpm store + metadata" "metadata cache; prunes unreferenced packages from the store"
+add_cat pnpm 1 1 "pnpm store + metadata" "metadata cache; prunes unreferenced packages from the store" \
+  "pnpm のストア" "メタデータのキャッシュと、ストアの中でどこからも使われていないパッケージ"
 PNPM_META="$HOME/Library/Caches/pnpm"
 scan_pnpm() {
   if have pnpm; then du_kb "$PNPM_META" "$(pnpm store path 2>/dev/null)"
@@ -437,55 +542,65 @@ run_pnpm() {
   # Never rm the store itself: with a global virtual store, node_modules
   # symlink into <store>/links, so deleting it would break live projects.
   local store="$HOME/Library/pnpm/store"
-  [ -d "$store" ] && skip "pnpm not on PATH — store kept ($(hkb "$(du_kb "$store")")); run 'pnpm store prune' in a project shell"
+  [ -d "$store" ] || return 0
+  store=$(hkb "$(du_kb "$store")")
+  skip "pnpm not on PATH — store kept ($store); run 'pnpm store prune' in a project shell" \
+    "pnpm が PATH にないため、ストアは残します ($store)。プロジェクトのシェルで 'pnpm store prune' を実行してください"
 }
 
-add_cat pip 1 1 "pip cache" "wheel/http cache; re-fetched on next pip install"
+add_cat pip 1 1 "pip cache" "wheel/http cache; re-fetched on next pip install" \
+  "pip のキャッシュ" "wheel と HTTP のキャッシュ。次の pip install で取り直します"
 _pip_bin() { have pip3 && echo pip3 || { have pip && echo pip; }; }
 scan_pip() {
   local pip; pip=$(_pip_bin) || { echo 0; return; }
   du_kb "$($pip cache dir 2>/dev/null)"
 }
 run_pip() {
-  local pip; pip=$(_pip_bin) || { skip "pip not installed"; return; }
+  local pip; pip=$(_pip_bin) || { skip "pip not installed" "pip が入っていません"; return; }
   run_quiet "$pip" cache purge
 }
 
-add_cat cargo 1 1 "cargo registry cache" "crate sources/downloads; re-fetched by cargo"
+add_cat cargo 1 1 "cargo registry cache" "crate sources/downloads; re-fetched by cargo" \
+  "cargo のキャッシュ" "クレートのソースとダウンロード。cargo が取り直します"
 scan_cargo() { du_kb "$HOME/.cargo/registry/cache" "$HOME/.cargo/registry/src"; }
 run_cargo() {
   rm_path "$HOME/.cargo/registry/cache"
   rm_path "$HOME/.cargo/registry/src"
 }
 
-add_cat brew 1 1 "Homebrew cache" "downloads + old versions (brew cleanup -s --prune=all)"
+add_cat brew 1 1 "Homebrew cache" "downloads + old versions (brew cleanup -s --prune=all)" \
+  "Homebrew のキャッシュ" "ダウンロードと旧バージョン (brew cleanup -s --prune=all)"
 scan_brew() {
   have brew || { echo 0; return; }
   du_kb "$(brew --cache 2>/dev/null)"
 }
 run_brew() {
-  have brew || { skip "brew not installed"; return; }
+  have brew || { skip "brew not installed" "brew が入っていません"; return; }
   run_cmd brew cleanup -s --prune=all
 }
 
-add_cat xcode 1 1 "Xcode DerivedData" "build intermediates; regenerated on next build"
+add_cat xcode 1 1 "Xcode DerivedData" "build intermediates; regenerated on next build" \
+  "Xcode DerivedData" "ビルドの中間ファイル。次のビルドで作り直されます"
 scan_xcode() { du_kb "$HOME/Library/Developer/Xcode/DerivedData"; }
 run_xcode() { rm_path "$HOME/Library/Developer/Xcode/DerivedData"; }
 
-add_cat misccache 1 1 "misc tool caches (~/.cache)" "torch / prisma / tldr / node — all regenerable"
+add_cat misccache 1 1 "misc tool caches (~/.cache)" "torch / prisma / tldr / node — all regenerable" \
+  "その他 (~/.cache)" "torch / prisma / tldr / node。どれも再生成できます"
 MISC_CACHE_PATHS=("$HOME/.cache/torch" "$HOME/.cache/prisma" "$HOME/.cache/tldr" "$HOME/.cache/node")
 scan_misccache() { du_kb "${MISC_CACHE_PATHS[@]}"; }
 run_misccache() { local p; for p in "${MISC_CACHE_PATHS[@]}"; do rm_path "$p"; done; }
 
-add_cat vivaldi 1 1 "Vivaldi cache" "web cache only, not the profile; skipped while Vivaldi is running"
+add_cat vivaldi 1 1 "Vivaldi cache" "web cache only, not the profile; skipped while Vivaldi is running" \
+  "Vivaldi のキャッシュ" "Web キャッシュだけで、プロファイルは対象外。Vivaldi の起動中は飛ばします"
 VIVALDI_CACHE="$HOME/Library/Caches/Vivaldi"
 scan_vivaldi() { du_kb "$VIVALDI_CACHE"; }
 run_vivaldi() {
-  if pgrep -xq "Vivaldi"; then skip "Vivaldi is running — quit it first"; return; fi
+  if pgrep -xq "Vivaldi"; then skip "Vivaldi is running — quit it first" "Vivaldi が起動しています。先に終了してください"; return; fi
   rm_path "$VIVALDI_CACHE"
 }
 
-add_cat chromejunk 1 1 "headless Chrome leftovers" "code_sign_clone + >1 day old rust-headless-chrome profiles (in-use ones kept)"
+add_cat chromejunk 1 1 "headless Chrome leftovers" "code_sign_clone + >1 day old rust-headless-chrome profiles (in-use ones kept)" \
+  "Chrome の残骸" "code_sign_clone と、1 日以上前の rust-headless-chrome のプロファイル（使用中のものは残します）"
 USER_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null); USER_TMP="${USER_TMP%/}"
 [ -n "$USER_TMP" ] || USER_TMP="${TMPDIR%/}"
 # Chrome APFS-clones its own bundle here on every launch and removes it on a
@@ -506,23 +621,27 @@ scan_chromejunk() { _stale_headless_profiles | du_kb_lines; }
 _rm_chrome_clones() {
   [ -d "$CHROME_CLONE_DIR" ] || return 0
   if _chrome_running; then
-    skip "Chrome is running — keeping code_sign_clone (quit Chrome, or run Level 2 to stop orphans)"
+    skip "Chrome is running — keeping code_sign_clone (quit Chrome, or run Level 2 to stop orphans)" \
+      "Chrome が起動しているため、code_sign_clone は残します（Chrome を終了するか、レベル 2 で取り残されたものを止めてください）"
     return 0
   fi
   local n; n=$(find "$CHROME_CLONE_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
-  if [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] would remove $n Chrome code_sign_clone dir(s)"; return; fi
-  remove "$CHROME_CLONE_DIR" && ok "removed $n Chrome code_sign_clone dir(s)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    warn "[dry-run] would remove $n Chrome code_sign_clone dir(s)" "[dry-run] 削除対象: Chrome の code_sign_clone $n 件"; return
+  fi
+  remove "$CHROME_CLONE_DIR" && ok "removed $n Chrome code_sign_clone dir(s)" "Chrome の code_sign_clone を $n 件削除しました"
 }
 run_chromejunk() {
   local p found=0
   while IFS= read -r p; do found=1; rm_path "$p"; done < <(_stale_headless_profiles)
-  [ "$found" -eq 0 ] && skip "no stale headless Chrome profiles"
+  [ "$found" -eq 0 ] && skip "no stale headless Chrome profiles" "古いヘッドレス Chrome のプロファイルはありません"
   _rm_chrome_clones
 }
 
 # ---------------- Level 2 — moderate ----------------
 
-add_cat docker 2 1 "Docker / OrbStack" "unused images + build cache (named volumes are KEPT)"
+add_cat docker 2 1 "Docker / OrbStack" "unused images + build cache (named volumes are KEPT)" \
+  "Docker / OrbStack" "未使用のイメージとビルドキャッシュ（名前付きボリュームは残します）"
 scan_docker() {
   have docker || { echo 0; return; }
   docker info >/dev/null 2>&1 || { echo 0; return; }
@@ -540,16 +659,19 @@ scan_docker() {
 }
 run_docker() {
   if ! have docker || ! docker info >/dev/null 2>&1; then
-    skip "docker daemon not available (start OrbStack/Docker first)"; return
+    skip "docker daemon not available (start OrbStack/Docker first)" "Docker に接続できません（先に OrbStack か Docker を起動してください）"; return
   fi
   docker system df 2>/dev/null | sed 's/^/  /'
   run_quiet docker buildx prune -af
   run_quiet docker system prune -af   # no --volumes: named data volumes survive
-  say "  ${c_dim}note: OrbStack shrinks its disk image in the background;${c_reset}"
-  say "  ${c_dim}      freed space may take a few minutes to show up in Finder.${c_reset}"
+  say "  ${c_dim}note: OrbStack shrinks its disk image in the background;${c_reset}" \
+    "  ${c_dim}注: OrbStack はディスクイメージを裏で縮めるため、空いた容量が${c_reset}"
+  say "  ${c_dim}      freed space may take a few minutes to show up in Finder.${c_reset}" \
+    "  ${c_dim}    Finder に反映されるまで数分かかることがあります。${c_reset}"
 }
 
-add_cat nix 2 1 "Nix store GC + optimise" "unreachable paths now (upper bound); always runs last"
+add_cat nix 2 1 "Nix store GC + optimise" "unreachable paths now (upper bound); always runs last" \
+  "Nix ストアの GC" "今どこからも参照されていないパス（上限の値）。GC と optimise を必ず最後に実行します"
 # Sum of NAR sizes (KiB) of store paths on stdin. An upper bound: optimise
 # hardlinks and filesystem compression make the on-disk size smaller.
 _nix_size_kb() { xargs nix-store -q --size 2>/dev/null | awk '{s+=$1} END{printf "%d", s/1024}'; }
@@ -558,47 +680,52 @@ scan_nix() {
   nix-store --gc --print-dead 2>/dev/null | _nix_size_kb
 }
 run_nix() {
-  if ! have nix; then skip "nix not installed"; return; fi
+  if ! have nix; then skip "nix not installed" "nix が入っていません"; return; fi
   run_cmd nix store gc
-  say "  ${c_dim}note: 'nix store optimise' hardlinks duplicate files — can take minutes.${c_reset}"
+  say "  ${c_dim}note: 'nix store optimise' hardlinks duplicate files — can take minutes.${c_reset}" \
+    "  ${c_dim}注: 'nix store optimise' は重複ファイルをハードリンクにまとめます。数分かかることがあります。${c_reset}"
   run_cmd nix store optimise
   rm_path "$HOME/.cache/nix"
 }
 
-add_cat go 2 1 "Go build/module cache" "restored on next go build / go mod download"
+add_cat go 2 1 "Go build/module cache" "restored on next go build / go mod download" \
+  "Go のキャッシュ" "ビルドとモジュールのキャッシュ。次の go build や go mod download で戻ります"
 scan_go() {
   have go || { echo 0; return; }
   du_kb "$(go env GOCACHE 2>/dev/null)" "$(go env GOMODCACHE 2>/dev/null)"
 }
 run_go() {
-  have go || { skip "go not installed"; return; }
+  have go || { skip "go not installed" "go が入っていません"; return; }
   run_quiet go clean -cache -modcache
 }
 
-add_cat ruststale 2 1 "Rust builds (stale)" "target/ and custom-named cargo dirs not built/edited for ${RUST_STALE_DAYS}d+; rebuilt by cargo build"
+add_cat ruststale 2 1 "Rust builds (stale)" "target/ and custom-named cargo dirs not built/edited for ${RUST_STALE_DAYS}d+; rebuilt by cargo build" \
+  "Rust のビルド（放置）" "${RUST_STALE_DAYS} 日以上ビルドも編集もない target/ と、別名の cargo ビルド先。cargo build で作り直せます"
 scan_ruststale() { artifact_paths rust stale | du_kb_lines; }
 run_ruststale() {
   local p found=0
   STEP=0; STEPS=$(artifact_paths rust stale | grep -c .)
   while IFS= read -r p; do
     found=1; STEP=$(( STEP + 1 ))
-    if in_use "$p"; then skip "in use: $(tilde "$p")"; else rm_path "$p"; fi
+    if in_use "$p"; then skip_in_use "$p"; else rm_path "$p"; fi
   done < <(artifact_paths rust stale)
   STEPS=0
-  [ "$found" -eq 0 ] && skip "no stale cargo build dirs under project roots"
+  [ "$found" -eq 0 ] && skip "no stale cargo build dirs under project roots" "プロジェクトの場所に、放置された cargo のビルド先はありません"
 }
 
-add_cat jsstale 2 1 "JS build artifacts (stale)" "node_modules/.next/.turbo of projects idle ${JS_STALE_DAYS}d+; restored by install/build"
+add_cat jsstale 2 1 "JS build artifacts (stale)" "node_modules/.next/.turbo of projects idle ${JS_STALE_DAYS}d+; restored by install/build" \
+  "JS の成果物（放置）" "${JS_STALE_DAYS} 日以上動きのないプロジェクトの node_modules/.next/.turbo。インストールやビルドで戻ります"
 scan_jsstale() { artifact_paths js stale | du_kb_lines; }
 run_jsstale() {
   local p found=0
   STEP=0; STEPS=$(artifact_paths js stale | grep -c .)
   while IFS= read -r p; do found=1; STEP=$(( STEP + 1 )); rm_path "$p"; done < <(artifact_paths js stale)
   STEPS=0
-  [ "$found" -eq 0 ] && skip "no idle JS projects with artifacts under project roots"
+  [ "$found" -eq 0 ] && skip "no idle JS projects with artifacts under project roots" "プロジェクトの場所に、成果物が残ったまま放置された JS プロジェクトはありません"
 }
 
-add_cat chromeorphans 2 1 "orphaned headless Chrome" "stops headless Chrome whose parent died (PPID 1), then removes its profile"
+add_cat chromeorphans 2 1 "orphaned headless Chrome" "stops headless Chrome whose parent died (PPID 1), then removes its profile" \
+  "取り残された Chrome" "親プロセスが終わったヘッドレス Chrome (PPID 1) を止めて、プロファイルを削除します"
 # Strict match: our user, PPID 1, Chrome main binary, remote-debugging, and a
 # rust-headless-chrome temp profile. A normal browser never matches.
 _orphan_chrome() { # prints: <pid>\t<user-data-dir>
@@ -614,11 +741,11 @@ scan_chromeorphans() { _orphan_chrome | cut -f2 | grep . | du_kb_lines; }
 run_chromeorphans() {
   local list pids n i
   list=$(_orphan_chrome)
-  if [ -z "$list" ]; then skip "no orphaned headless Chrome"; _rm_chrome_clones; return; fi
+  if [ -z "$list" ]; then skip "no orphaned headless Chrome" "取り残されたヘッドレス Chrome はありません"; _rm_chrome_clones; return; fi
   pids=$(printf '%s\n' "$list" | cut -f1 | tr '\n' ' ')
   n=$(printf '%s\n' "$list" | wc -l | tr -d ' ')
   if [ "$DRY_RUN" -eq 1 ]; then
-    warn "[dry-run] would stop $n orphaned headless Chrome: $pids"
+    warn "[dry-run] would stop $n orphaned headless Chrome: $pids" "[dry-run] 停止対象: 取り残されたヘッドレス Chrome $n 件: $pids"
   else
     # shellcheck disable=SC2086
     kill -TERM $pids 2>/dev/null
@@ -627,7 +754,7 @@ run_chromeorphans() {
     local left; left=$(_orphan_chrome | cut -f1 | tr '\n' ' ')
     # shellcheck disable=SC2086
     [ -n "$left" ] && kill -KILL $left 2>/dev/null
-    ok "stopped $n orphaned headless Chrome"
+    ok "stopped $n orphaned headless Chrome" "取り残されたヘッドレス Chrome を $n 件止めました"
   fi
   local d
   while IFS= read -r d; do
@@ -638,7 +765,8 @@ run_chromeorphans() {
 
 # ---------------- Level 3 — aggressive (item-by-item) ----------------
 
-add_cat nixgens 3 0 "Nix old generations + direnv" "pick what to keep (default: newest only; sudo); size = upper bound"
+add_cat nixgens 3 0 "Nix old generations + direnv" "pick what to keep (default: newest only; sudo); size = upper bound" \
+  "Nix の旧世代と direnv" "残す世代を選びます（既定は最新だけ。sudo を使用）。サイズは上限の値"
 # `nix store gc` alone never drops generations, and every old generation pins
 # its whole closure. Plain nix-env is used rather than nh because nh cannot
 # keep an arbitrary selection of generations.
@@ -701,7 +829,7 @@ scan_nixgens() {
 _prof_label() { # <profile path>
   local name; name=$(basename "$1")
   case "$1" in
-    "$HOME"/*) printf 'user %s' "$name" ;;
+    "$HOME"/*) L "user $name" "自分 $name" ;;
     */profiles/per-user/*) printf '%s %s' "$(basename "$(dirname "$1")")" "$name" ;;
     *) printf '%s' "$name" ;;
   esac
@@ -723,21 +851,25 @@ _pick_generations() {
     del=0; i=0
     while [ "$i" -lt "$n" ]; do [ "${G_KEEP[$i]}" -eq 0 ] && del=$(( del + 1 )); i=$(( i + 1 )); done
     {
-      printf '\e[H\e[J  %sWhich Nix generations should be kept?%s\n' "$c_bold" "$c_reset"
-      printf '  %schecked = keep, unchecked = delete%s\n\n' "$c_dim" "$c_reset"
+      printf '\e[H\e[J'
+      say "  ${c_bold}Which Nix generations should be kept?${c_reset}" "  ${c_bold}どの Nix 世代を残しますか？${c_reset}"
+      say "  ${c_dim}checked = keep, unchecked = delete${c_reset}" "  ${c_dim}チェックあり = 残す、チェックなし = 削除${c_reset}"
+      printf '\n'
       i=$top
       while [ "$i" -lt "$n" ] && [ "$i" -lt $(( top + view )) ]; do
         if [ "${G_KEEP[$i]}" -eq 1 ]; then mark="${c_grn}[✔]${c_reset}"; else mark="[ ]"; fi
         ptr=" "; [ "$i" -eq "$pos" ] && ptr="${c_cyn}❯${c_reset}"
-        note=; [ "${G_CUR[$i]}" -eq 1 ] && note="  ${c_dim}(current, always kept)${c_reset}"
-        printf '  %s %s %-14s #%-5s %s%s\n' "$ptr" "$mark" "$(_prof_label "${G_PROF[$i]}")" \
+        note=; [ "${G_CUR[$i]}" -eq 1 ] && note="  ${c_dim}$(L "(current, always kept)" "（使用中。必ず残します）")${c_reset}"
+        printf '  %s %s %s #%-5s %s%s\n' "$ptr" "$mark" "$(pad "$(_prof_label "${G_PROF[$i]}")" 14)" \
           "${G_NUM[$i]}" "${G_DATE[$i]}" "$note"
         i=$(( i + 1 ))
       done
-      printf '\n  keep %s%s%s / delete %s%s%s   (row %s of %s)\n' "$c_grn" $(( n - del )) "$c_reset" \
-        "$c_red" "$del" "$c_reset" $(( pos + 1 )) "$n"
-      printf '  %s↑↓ move   space toggle   t keep up to here   l latest only   a keep all%s\n' "$c_dim" "$c_reset"
-      printf '  %senter continue   q cancel%s' "$c_dim" "$c_reset"
+      printf '\n'
+      say "  keep $c_grn$(( n - del ))$c_reset / delete $c_red$del$c_reset   (row $(( pos + 1 )) of $n)" \
+        "  残す $c_grn$(( n - del ))$c_reset / 削除 $c_red$del$c_reset   ($n 行中 $(( pos + 1 )) 行目)"
+      say "  ${c_dim}↑↓ move   space toggle   t keep up to here   l latest only   a keep all${c_reset}" \
+        "  ${c_dim}↑↓ 移動   space 切り替え   t ここまで残す   l 最新だけ   a すべて残す${c_reset}"
+      L "  ${c_dim}enter continue   q cancel${c_reset}" "  ${c_dim}enter 次へ   q キャンセル${c_reset}"
     } > /dev/tty
     IFS= read -rsn1 k < /dev/tty || k=q
     if [ "$k" = $'\e' ]; then
@@ -779,7 +911,7 @@ _g_selected() { # <profile> <keep 0|1> — generation numbers on one line
   done
 }
 run_nixgens() {
-  have nix-env || { skip "nix not installed"; return; }
+  have nix-env || { skip "nix not installed" "nix が入っていません"; return; }
   local p n d c k old=0 del=0 i profs nums pre envs
   G_PROF=(); G_NUM=(); G_DATE=(); G_CUR=(); G_KEEP=()
   while IFS=$'\t' read -r p n d c k; do
@@ -789,49 +921,53 @@ run_nixgens() {
   done < <(_nix_gens)
 
   if [ "$old" -eq 0 ]; then
-    skip "no old Nix generations"
+    skip "no old Nix generations" "Nix の旧世代はありません"
   elif [ "$DRY_RUN" -eq 0 ] && ! { : < /dev/tty; } 2>/dev/null; then
-    skip "no TTY; generations kept"
+    skip "no TTY; generations kept" "端末がないため、世代は残します"
   elif [ "$DRY_RUN" -eq 0 ] && ! _pick_generations; then
-    skip "cancelled; generations kept"
+    skip "cancelled; generations kept" "キャンセルしました。世代は残します"
   else
     profs=$(printf '%s\n' "${G_PROF[@]}" | sort -u)
     while IFS= read -r p; do
       nums=$(_g_selected "$p" 0)
-      say "  $(tilde "$p"): keep $(_g_selected "$p" 1)/ delete ${nums:-none}"
+      say "  $(tilde "$p"): keep $(_g_selected "$p" 1)/ delete ${nums:-none}" \
+        "  $(tilde "$p"): 残す $(_g_selected "$p" 1)/ 削除 ${nums:-なし}"
       [ -n "$nums" ] && del=1
     done <<< "$profs"
     if [ "$del" -eq 1 ]; then
       if [ "$DRY_RUN" -eq 1 ]; then
-        warn "[dry-run] would let you adjust this selection, then delete"
-      elif ask "Delete these generations? You can no longer roll back to them (asks for sudo)"; then
+        warn "[dry-run] would let you adjust this selection, then delete" "[dry-run] 実際には、この選択を調整してから削除します"
+      elif ask "Delete these generations? You can no longer roll back to them (asks for sudo)" \
+               "これらの世代を削除しますか？ 削除した世代には戻せません（sudo を使います）"; then
         while IFS= read -r p; do
           nums=$(_g_selected "$p" 0); [ -n "$nums" ] || continue
           pre=sudo; [ -w "$(dirname "$p")" ] && pre=
           # shellcheck disable=SC2086
           run_cmd $pre "$(command -v nix-env)" --profile "$p" --delete-generations $nums < /dev/tty \
-            || warn "failed; generations of $(tilde "$p") may remain"
+            || warn "failed; generations of $(tilde "$p") may remain" "失敗しました。$(tilde "$p") の世代が残っている可能性があります"
         done <<< "$profs"
       else
-        skip "generations kept"
+        skip "generations kept" "世代は残しました"
       fi
     fi
   fi
 
   envs=$(_nix_old_direnv)
-  if [ -z "$envs" ]; then skip "no direnv GC roots"; return; fi
+  if [ -z "$envs" ]; then skip "no direnv GC roots" "direnv の GC ルートはありません"; return; fi
   n=$(printf '%s\n' "$envs" | wc -l | tr -d ' ')
   if [ "$DRY_RUN" -eq 1 ]; then
-    warn "[dry-run] would release $n direnv GC roots"
-  elif ask "Release $n direnv GC roots? (rebuilt when you next enter those projects)"; then
+    warn "[dry-run] would release $n direnv GC roots" "[dry-run] 解放対象: direnv の GC ルート $n 件"
+  elif ask "Release $n direnv GC roots? (rebuilt when you next enter those projects)" \
+           "direnv の GC ルート $n 件を解放しますか？（次にそのプロジェクトに入ると作り直されます）"; then
     while IFS= read -r p; do [ -L "$p" ] && rm -f -- "$p"; done <<< "$envs"
-    ok "released $n direnv GC roots"
+    ok "released $n direnv GC roots" "direnv の GC ルートを $n 件解放しました"
   else
-    skip "direnv GC roots kept"
+    skip "direnv GC roots kept" "direnv の GC ルートは残しました"
   fi
 }
 
-add_cat hf 3 1 "Hugging Face models" "asks per model; re-downloaded from the Hub on next use"
+add_cat hf 3 1 "Hugging Face models" "asks per model; re-downloaded from the Hub on next use" \
+  "Hugging Face のモデル" "モデルごとに確認。次に使うときに Hub から取り直します"
 HF_HUB="$HOME/.cache/huggingface/hub"
 scan_hf() { du_kb "$HF_HUB"; }
 # Newer huggingface_hub versions keep file contents in <hub>/blobs/<xx>/<hash>,
@@ -852,7 +988,7 @@ _hf_own_blobs() { # <repo dir> — shared blobs that no other cached repo uses
   done
 }
 run_hf() {
-  [ -d "$HF_HUB" ] || { skip "not present: $HF_HUB"; return; }
+  [ -d "$HF_HUB" ] || { skip "not present: $HF_HUB" "ありません: $HF_HUB"; return; }
   local d b name sz blobs found=0
   for d in "$HF_HUB"/models--*; do
     [ -d "$d" ] || continue
@@ -861,20 +997,21 @@ run_hf() {
     blobs=$(_hf_own_blobs "$d")
     sz=$(hkb "$(printf '%s\n' "$d" "$blobs" | du_kb_lines)")
     if [ "$DRY_RUN" -eq 1 ]; then
-      warn "[dry-run] candidate ($sz): $name"
-    elif ask "Delete model $c_bold$name$c_reset ($sz)?"; then
+      warn "[dry-run] candidate ($sz): $name" "[dry-run] 候補 ($sz): $name"
+    elif ask "Delete model $c_bold$name$c_reset ($sz)?" "モデル $c_bold$name$c_reset ($sz) を削除しますか？"; then
       remove "$d" && {
         while IFS= read -r b; do [ -n "$b" ] && rm -f -- "$b"; done <<< "$blobs"
-        ok "removed ($sz): $name"
+        ok "removed ($sz): $name" "削除しました ($sz): $name"
       }
     else
-      skip "kept: $name"
+      skip "kept: $name" "残しました: $name"
     fi
   done
-  [ "$found" -eq 0 ] && skip "no cached models"
+  [ "$found" -eq 0 ] && skip "no cached models" "キャッシュされたモデルはありません"
 }
 
-add_cat devenv 3 0 "devenv GC roots (.devenv)" "pins Nix store paths; state/ (e.g. local databases) is always KEPT"
+add_cat devenv 3 0 "devenv GC roots (.devenv)" "pins Nix store paths; state/ (e.g. local databases) is always KEPT" \
+  "devenv の GC ルート" ".devenv。Nix ストアのパスを残す原因になります。state/（ローカルのデータベースなど）は必ず残します"
 DEVENV_ROOTS_RAW="${MAC_CLEANER_DEVENV_ROOT:-$PROJECT_ROOTS_RAW}"
 _devenv_dirs() {
   local IFS=: r
@@ -905,25 +1042,27 @@ scan_devenv() {
 }
 run_devenv() {
   local d e list sz found=0 dirs
-  dirs=$(find_list "devenv environments" _devenv_dirs)
+  dirs=$(find_list "$(L "devenv environments" "devenv の環境")" _devenv_dirs)
   while IFS= read -r d; do
     list=$(_devenv_disposable "$d")
     [ -n "$list" ] || continue
     found=1
     sz=$(hkb "$(printf '%s\n' "$list" | du_kb_lines)")
     if [ "$DRY_RUN" -eq 1 ]; then
-      warn "[dry-run] candidate ($sz + pinned store paths): $(tilde "$d")"
-    elif ask "Release devenv environment $c_bold$(tilde "$(dirname "$d")")$c_reset? (state/ is kept)"; then
+      warn "[dry-run] candidate ($sz + pinned store paths): $(tilde "$d")" "[dry-run] 候補 ($sz と、参照しているストアのパス): $(tilde "$d")"
+    elif ask "Release devenv environment $c_bold$(tilde "$(dirname "$d")")$c_reset? (state/ is kept)" \
+             "devenv の環境 $c_bold$(tilde "$(dirname "$d")")$c_reset を解放しますか？（state/ は残します）"; then
       while IFS= read -r e; do remove "$e"; done <<< "$list"
-      ok "released: $(tilde "$d")"
+      ok "released: $(tilde "$d")" "解放しました: $(tilde "$d")"
     else
-      skip "kept: $(tilde "$d")"
+      skip "kept: $(tilde "$d")" "残しました: $(tilde "$d")"
     fi
   done < "$dirs"
-  [ "$found" -eq 0 ] && skip "no .devenv dirs under: $DEVENV_ROOTS_RAW"
+  [ "$found" -eq 0 ] && skip "no .devenv dirs under: $DEVENV_ROOTS_RAW" ".devenv はありません: $DEVENV_ROOTS_RAW"
 }
 
-add_cat devicesupport 3 1 "Xcode DeviceSupport" "asks per OS version; copied again when that device is connected"
+add_cat devicesupport 3 1 "Xcode DeviceSupport" "asks per OS version; copied again when that device is connected" \
+  "Xcode DeviceSupport" "OS のバージョンごとに確認。その端末をつなぐと、またコピーされます"
 _device_support() {
   local p
   for p in "$HOME/Library/Developer/Xcode/"*" DeviceSupport"/*; do
@@ -936,10 +1075,11 @@ run_devicesupport() {
   while IFS= read -r p; do
     found=1; ask_rm "$p" "$(basename "$(dirname "$p")")/$(basename "$p")"
   done < <(_device_support)
-  [ "$found" -eq 0 ] && skip "no DeviceSupport files"
+  [ "$found" -eq 0 ] && skip "no DeviceSupport files" "DeviceSupport のファイルはありません"
 }
 
-add_cat playwright 3 1 "Playwright browsers" "asks per build; restore with 'npx playwright install'"
+add_cat playwright 3 1 "Playwright browsers" "asks per build; restore with 'npx playwright install'" \
+  "Playwright のブラウザ" "ビルドごとに確認。'npx playwright install' で戻せます"
 _playwright_builds() {
   local p
   for p in "$HOME/Library/Caches/ms-playwright/"*-[0-9]*; do
@@ -950,10 +1090,11 @@ scan_playwright() { _playwright_builds | du_kb_lines; }
 run_playwright() {
   local p found=0
   while IFS= read -r p; do found=1; ask_rm "$p" "$(basename "$p")"; done < <(_playwright_builds)
-  [ "$found" -eq 0 ] && skip "no Playwright browsers"
+  [ "$found" -eq 0 ] && skip "no Playwright browsers" "Playwright のブラウザはありません"
 }
 
-add_cat appcache 3 1 "App caches" "asks per app (100 MiB+); rebuilt by the app; running apps are skipped"
+add_cat appcache 3 1 "App caches" "asks per app (100 MiB+); rebuilt by the app; running apps are skipped" \
+  "アプリのキャッシュ" "アプリごとに確認（100 MiB 以上）。アプリが作り直します。起動中のアプリは飛ばします"
 APPCACHE_MIN_KB=102400
 # prints: <kib>\t<label>\t<path>; one app can have several paths.
 _app_caches() {
@@ -1000,17 +1141,18 @@ run_appcache() {
       Caches/*) in_use "$paths" && busy=1 ;;
       *) in_use "$HOME/Library/Application Support/$app" && busy=1 ;;
     esac
-    if [ "$busy" -eq 1 ]; then skip "in use ($sz): $app — quit it first"
-    elif [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] candidate ($sz): $app"
-    elif ask "Remove cache of $c_bold$app$c_reset ($sz)?"; then
+    if [ "$busy" -eq 1 ]; then skip "in use ($sz): $app — quit it first" "使用中 ($sz): ${app}。先に終了してください"
+    elif [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] candidate ($sz): $app" "[dry-run] 候補 ($sz): $app"
+    elif ask "Remove cache of $c_bold$app$c_reset ($sz)?" "$c_bold$app$c_reset のキャッシュ ($sz) を削除しますか？"; then
       while IFS= read -r p; do remove "$p"; done <<< "$paths"
-      ok "removed ($sz): $app"
-    else skip "kept: $app"; fi
+      ok "removed ($sz): $app" "削除しました ($sz): $app"
+    else skip "kept: $app" "残しました: $app"; fi
   done < <(_app_caches | cut -f2 | sort -u)
-  [ "$found" -eq 0 ] && skip "no large app caches"
+  [ "$found" -eq 0 ] && skip "no large app caches" "大きなアプリのキャッシュはありません"
 }
 
-add_cat oldcli 3 1 "Old CLI versions" "asks per version of cursor-agent / claude; the newest and linked ones are kept"
+add_cat oldcli 3 1 "Old CLI versions" "asks per version of cursor-agent / claude; the newest and linked ones are kept" \
+  "CLI の旧バージョン" "cursor-agent と claude のバージョンごとに確認。最新と、リンクされているものは残します"
 _old_cli_versions() {
   local base v newest links
   links=$(find "$HOME/.local/bin" -maxdepth 1 -type l -exec readlink {} \; 2>/dev/null)
@@ -1029,13 +1171,14 @@ run_oldcli() {
   local p found=0
   while IFS= read -r p; do
     found=1
-    if ps -x -ww -o command= 2>/dev/null | grep -qF -- "$p"; then skip "running: $(tilde "$p")"
+    if ps -x -ww -o command= 2>/dev/null | grep -qF -- "$p"; then skip "running: $(tilde "$p")" "実行中: $(tilde "$p")"
     else ask_rm "$p" "$(tilde "$p")"; fi
   done < <(_old_cli_versions)
-  [ "$found" -eq 0 ] && skip "no old CLI versions"
+  [ "$found" -eq 0 ] && skip "no old CLI versions" "CLI の旧バージョンはありません"
 }
 
-add_cat dockervol 3 0 "Docker unused volumes" "asks per volume; PERMANENT — may hold databases, not regenerable"
+add_cat dockervol 3 0 "Docker unused volumes" "asks per volume; PERMANENT — may hold databases, not regenerable" \
+  "未使用の Docker volume" "ボリュームごとに確認。元に戻せません。データベースが入っている可能性があり、再生成できません"
 _docker_volumes() { # prints: <size>\t<name> of volumes no container uses
   have docker && docker info >/dev/null 2>&1 || return 0
   docker system df -v --format '{{range .Volumes}}{{println .Links .Size .Name}}{{end}}' 2>/dev/null \
@@ -1052,45 +1195,51 @@ run_dockervol() {
   local sz name found=0
   while IFS=$'\t' read -r sz name; do
     found=1
-    if [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] candidate ($sz): $name"
-    elif ask "PERMANENTLY delete volume $c_bold$name$c_reset and all data in it ($sz)?"; then
+    if [ "$DRY_RUN" -eq 1 ]; then warn "[dry-run] candidate ($sz): $name" "[dry-run] 候補 ($sz): $name"
+    elif ask "PERMANENTLY delete volume $c_bold$name$c_reset and all data in it ($sz)?" \
+             "ボリューム $c_bold$name$c_reset と中のデータ ($sz) を削除しますか？ 元には戻せません"; then
       run_cmd docker volume rm "$name" < /dev/null
-    else skip "kept: $name"; fi
+    else skip "kept: $name" "残しました: $name"; fi
   done < <(_docker_volumes)
-  [ "$found" -eq 0 ] && skip "no unused volumes (or docker not running)"
+  [ "$found" -eq 0 ] && skip "no unused volumes (or docker not running)" "未使用のボリュームはありません（または Docker が起動していません）"
 }
 
-add_cat claudevm 3 1 "Claude Desktop VM bundles" "agent-mode VM images; re-downloaded on next use"
+add_cat claudevm 3 1 "Claude Desktop VM bundles" "agent-mode VM images; re-downloaded on next use" \
+  "Claude Desktop の VM" "エージェントモードの VM イメージ。次に使うときに取り直します"
 CLAUDE_VM="$HOME/Library/Application Support/Claude/vm_bundles"
 scan_claudevm() { du_kb "$CLAUDE_VM"; }
 run_claudevm() {
-  [ -d "$CLAUDE_VM" ] || { skip "not present: $CLAUDE_VM"; return; }
+  [ -d "$CLAUDE_VM" ] || { skip "not present: $CLAUDE_VM" "ありません: $CLAUDE_VM"; return; }
   local sz; sz=$(hkb "$(du_kb "$CLAUDE_VM")")
   if pgrep -xq "Claude" 2>/dev/null; then
-    warn "Claude Desktop is running — quit it first, then re-run this category."
+    warn "Claude Desktop is running — quit it first, then re-run this category." \
+      "Claude Desktop が起動しています。終了してから、この項目をもう一度実行してください。"
     return
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    warn "[dry-run] candidate ($sz): $CLAUDE_VM"
-  elif ask "Delete Claude VM bundles ($sz)? (re-downloaded on next agent-mode use)"; then
-    remove "$CLAUDE_VM" && ok "removed ($sz): vm_bundles"
+    warn "[dry-run] candidate ($sz): $CLAUDE_VM" "[dry-run] 候補 ($sz): $CLAUDE_VM"
+  elif ask "Delete Claude VM bundles ($sz)? (re-downloaded on next agent-mode use)" \
+           "Claude の VM イメージ ($sz) を削除しますか？（次にエージェントモードを使うときに取り直します）"; then
+    remove "$CLAUDE_VM" && ok "removed ($sz): vm_bundles" "削除しました ($sz): vm_bundles"
   else
-    skip "kept"
+    skip "kept" "残しました"
   fi
 }
 
-add_cat rustrecent 3 1 "Rust builds (recent)" "asks per cargo build dir; active projects pay a full rebuild"
+add_cat rustrecent 3 1 "Rust builds (recent)" "asks per cargo build dir; active projects pay a full rebuild" \
+  "Rust のビルド（最近）" "cargo のビルド先ごとに確認。使っているプロジェクトは、全体のビルドし直しになります"
 scan_rustrecent() { artifact_paths rust recent | du_kb_lines; }
 run_rustrecent() {
   local p found=0
   while IFS= read -r p; do
     found=1
-    if in_use "$p"; then skip "in use: $(tilde "$p")"; else ask_rm "$p" "$(tilde "$p")"; fi
+    if in_use "$p"; then skip_in_use "$p"; else ask_rm "$p" "$(tilde "$p")"; fi
   done < <(artifact_paths rust recent)
-  [ "$found" -eq 0 ] && skip "no recently used cargo build dirs"
+  [ "$found" -eq 0 ] && skip "no recently used cargo build dirs" "最近使った cargo のビルド先はありません"
 }
 
-add_cat tfproviders 3 1 "Terraform providers" "asks per .terraform/providers; restored by 'terraform init' (state is KEPT)"
+add_cat tfproviders 3 1 "Terraform providers" "asks per .terraform/providers; restored by 'terraform init' (state is KEPT)" \
+  "Terraform プロバイダ" ".terraform/providers ごとに確認。'terraform init' で戻ります（state は残します）"
 _tf_providers() {
   local r
   while IFS= read -r r; do
@@ -1103,15 +1252,16 @@ _tf_providers() {
 scan_tfproviders() { _tf_providers | du_kb_lines; }
 run_tfproviders() {
   local p found=0 dirs
-  dirs=$(find_list "Terraform providers" _tf_providers)
+  dirs=$(find_list "$(L "Terraform providers" "Terraform プロバイダ")" _tf_providers)
   while IFS= read -r p; do
     found=1
-    if in_use "$p"; then skip "in use: $(tilde "$p")"; else ask_rm "$p" "$(tilde "$p")"; fi
+    if in_use "$p"; then skip_in_use "$p"; else ask_rm "$p" "$(tilde "$p")"; fi
   done < "$dirs"
-  [ "$found" -eq 0 ] && skip "no Terraform providers under project roots"
+  [ "$found" -eq 0 ] && skip "no Terraform providers under project roots" "プロジェクトの場所に、Terraform プロバイダはありません"
 }
 
-add_cat orcawt 3 1 "Orca worktrees (merged)" "asks per clean worktree merged into origin's default branch (branch is kept)"
+add_cat orcawt 3 1 "Orca worktrees (merged)" "asks per clean worktree merged into origin's default branch (branch is kept)" \
+  "Orca worktree（済み）" "origin の既定ブランチにマージ済みで、変更のない worktree ごとに確認（ブランチは残します）"
 ORCA_ROOT="${MAC_CLEANER_ORCA_ROOT:-$HOME/orca/workspaces}"
 # Candidates: linked (non-main) git worktrees, on a branch that is not the
 # default branch, with NO uncommitted/untracked changes, and one of
@@ -1168,11 +1318,11 @@ _orca_worktrees() { # prints: <reason>\t<path>
     git -C "$w" rev-parse -q --verify "$def" >/dev/null 2>&1 || continue
     [ "$b" = "${def#origin/}" ] && continue
     if git -C "$w" merge-base --is-ancestor HEAD "$def" 2>/dev/null; then
-      reason="merged into $def"
+      reason=$(L "merged into $def" "$def にマージ済み")
     elif pr=$(_merged_pr "$w" "$b" "${def#origin/}"); then
-      reason="PR #$pr merged into $def"
+      reason=$(L "PR #$pr merged into $def" "PR #$pr を $def にマージ済み")
     elif [ "$(git -C "$w" for-each-ref --format='%(upstream:track)' "refs/heads/$b" 2>/dev/null)" = "[gone]" ]; then
-      reason="upstream gone"
+      reason=$(L "upstream gone" "リモートのブランチは削除済み")
     else
       continue
     fi
@@ -1191,61 +1341,66 @@ scan_orcawt() {
 # scan. Orca only knows worktrees of repos that are registered in it; for the
 # others it answers selector_not_found, and git removes them instead.
 _rm_worktree() { # <path> <use-orca 0|1>
-  local w="$1" t out via="git"
+  local w="$1" t out via="git" removing; removing=$(L Removing 削除中)
   t=$(tilde "$w")
   if [ "$2" -eq 1 ]; then
-    if out=$(spin compact "Removing" "$t" orca worktree rm --worktree "path:$w" 2>&1 </dev/null); then
-      ok "removed via orca: $t"; return
+    if out=$(spin compact "$removing" "$t" orca worktree rm --worktree "path:$w" 2>&1 </dev/null); then
+      ok "removed via orca: $t" "orca で削除しました: $t"; return
     fi
     case "$out" in
-      *selector_not_found*) via="git, not registered in Orca" ;;
-      *) warn "orca refused: $t"; printf '%s\n' "$out" | sed 's/^/      /'; return 1 ;;
+      *selector_not_found*) via=$(L "git, not registered in Orca" "git を使用、Orca には未登録") ;;
+      *) warn "orca refused: $t" "orca が拒否しました: $t"; printf '%s\n' "$out" | sed 's/^/      /'; return 1 ;;
     esac
   fi
-  if out=$(spin compact "Removing" "$t" git -C "$w" worktree remove "$w" 2>&1 </dev/null); then
-    ok "removed ($via): $t"
+  if out=$(spin compact "$removing" "$t" git -C "$w" worktree remove "$w" 2>&1 </dev/null); then
+    ok "removed ($via): $t" "削除しました ($via): $t"
   else
-    warn "git refused: $t"; printf '%s\n' "$out" | sed 's/^/      /'; return 1
+    warn "git refused: $t" "git が拒否しました: $t"; printf '%s\n' "$out" | sed 's/^/      /'; return 1
   fi
 }
 run_orcawt() {
   local reason w sz found=0 removable=0 use_orca=0 list
   have orca && orca status >/dev/null 2>&1 </dev/null && use_orca=1
-  list=$(find_list "merged worktrees" _orca_worktrees)
+  list=$(find_list "$(L "merged worktrees" "マージ済みの worktree")" _orca_worktrees)
   rm -f "$WORK_DIR/openfiles"   # sessions may have started or ended since the scan
   while IFS=$'\t' read -r reason w; do
     found=1
     if _wt_in_use "$w"; then
-      skip "in use ($reason): $(tilde "$w") — close its terminals/agents first"; continue
+      skip "in use ($reason): $(tilde "$w") — close its terminals/agents first" \
+        "使用中 ($reason): $(tilde "$w")。先に、開いている端末やエージェントを閉じてください"; continue
     fi
     removable=1
     sz=$(hkb "$(du_kb "$w")")
     if [ "$DRY_RUN" -eq 1 ]; then
-      warn "[dry-run] candidate ($sz, $reason): $(tilde "$w")"
-    elif ask "Remove worktree $c_bold$(tilde "$w")$c_reset ($sz, $reason)?"; then
+      warn "[dry-run] candidate ($sz, $reason): $(tilde "$w")" "[dry-run] 候補 (${sz}、$reason): $(tilde "$w")"
+    elif ask "Remove worktree $c_bold$(tilde "$w")$c_reset ($sz, $reason)?" \
+             "worktree $c_bold$(tilde "$w")$c_reset (${sz}、$reason) を削除しますか？"; then
       rm -f "$WORK_DIR/openfiles"   # the prompt may have been open for a while
-      if _wt_in_use "$w"; then skip "now in use, kept: $(tilde "$w")"; continue; fi
+      if _wt_in_use "$w"; then skip "now in use, kept: $(tilde "$w")" "使用中になったため、残しました: $(tilde "$w")"; continue; fi
       _rm_worktree "$w" "$use_orca"
     else
-      skip "kept: $(tilde "$w")"
+      skip "kept: $(tilde "$w")" "残しました: $(tilde "$w")"
     fi
   done < "$list"
-  [ "$found" -eq 0 ] && skip "no clean, merged worktrees under $ORCA_ROOT"
+  [ "$found" -eq 0 ] && skip "no clean, merged worktrees under $ORCA_ROOT" "$ORCA_ROOT に、変更のないマージ済みの worktree はありません"
   [ "$use_orca" -eq 0 ] && [ "$removable" -eq 1 ] && \
-    say "  ${c_dim}note: Orca was not reachable; used 'git worktree remove' (Orca may still list them).${c_reset}"
+    say "  ${c_dim}note: Orca was not reachable; used 'git worktree remove' (Orca may still list them).${c_reset}" \
+      "  ${c_dim}注: Orca に接続できないため 'git worktree remove' を使いました（Orca の一覧には残ることがあります）。${c_reset}"
 }
 
-add_cat lean 3 1 "Lean .lake package builds" "asks per package build (e.g. mathlib); restore with 'lake exe cache get'"
+add_cat lean 3 1 "Lean .lake package builds" "asks per package build (e.g. mathlib); restore with 'lake exe cache get'" \
+  "Lean のビルド (.lake)" "パッケージのビルドごとに確認（mathlib など）。'lake exe cache get' で戻せます"
 scan_lean() { artifact_paths lean recent | du_kb_lines; }
 run_lean() {
   local p found=0
   while IFS= read -r p; do
-    found=1; ask_rm "$p" "$(tilde "$p")" "(restore: lake exe cache get)"
+    found=1; ask_rm "$p" "$(tilde "$p")" "(restore: lake exe cache get)" "（戻し方: lake exe cache get）"
   done < <(artifact_paths lean recent)
-  [ "$found" -eq 0 ] && skip "no .lake package builds under project roots"
+  [ "$found" -eq 0 ] && skip "no .lake package builds under project roots" "プロジェクトの場所に、.lake のパッケージのビルドはありません"
 }
 
-add_cat lima 3 1 "Lima VM fstrim" "asks per running VM; returns blocks freed inside the guest to macOS"
+add_cat lima 3 1 "Lima VM fstrim" "asks per running VM; returns blocks freed inside the guest to macOS" \
+  "Lima VM の fstrim" "起動中の VM ごとに確認。VM の中で空いたブロックを macOS に返します"
 # Lima's vz disks are sparse and support discard: host usage only shrinks
 # after the guest TRIMs. Estimate = host allocation - guest used space.
 _lima_running() { have limactl && limactl list --format $'{{.Name}}\t{{.Status}}\t{{.Dir}}' 2>/dev/null </dev/null | awk -F'\t' '$2=="Running"'; }
@@ -1269,28 +1424,32 @@ run_lima() {
     found=1
     slack=$(hkb "$(_lima_slack_kb "$name" "$dir")")
     if [ "$DRY_RUN" -eq 1 ]; then
-      warn "[dry-run] \$ limactl shell $name sudo fstrim -av   (~$slack reclaimable)"
-    elif ask "Run fstrim in Lima VM $c_bold$name$c_reset (~$slack reclaimable)?"; then
+      warn "[dry-run] \$ limactl shell $name sudo fstrim -av   (~$slack reclaimable)" \
+        "[dry-run] \$ limactl shell $name sudo fstrim -av   (約 $slack 回収できます)"
+    elif ask "Run fstrim in Lima VM $c_bold$name$c_reset (~$slack reclaimable)?" \
+             "Lima VM $c_bold$name$c_reset で fstrim を実行しますか？（約 $slack 回収できます）"; then
       run_quiet limactl shell "$name" sudo fstrim -av </dev/null
     else
-      skip "kept: $name"
+      skip "kept: $name" "実行しませんでした: $name"
     fi
   done < <(_lima_running)
-  [ "$found" -eq 0 ] && skip "no running Lima VMs (start one to trim it)"
+  [ "$found" -eq 0 ] && skip "no running Lima VMs (start one to trim it)" "起動中の Lima VM はありません（fstrim をかけるには起動してください）"
 }
 
-add_cat trash 3 1 "Trash" "empties ~/.Trash permanently"
+add_cat trash 3 1 "Trash" "empties ~/.Trash permanently" \
+  "ゴミ箱" "~/.Trash を空にします。元には戻せません"
 scan_trash() { du_kb "$HOME/.Trash"; }
 run_trash() {
   local sz; sz=$(du_kb "$HOME/.Trash")
-  if [ "$sz" -eq 0 ]; then skip "Trash is empty"; return; fi
+  if [ "$sz" -eq 0 ]; then skip "Trash is empty" "ゴミ箱は空です"; return; fi
+  sz=$(hkb "$sz")
   if [ "$DRY_RUN" -eq 1 ]; then
-    warn "[dry-run] would empty Trash ($(hkb "$sz"))"
-  elif ask "Empty Trash ($(hkb "$sz")) permanently?"; then
-    spin compact "Emptying" "Trash" rm -rf -- "$HOME/.Trash/"* "$HOME/.Trash/".* 2>/dev/null
-    ok "Trash emptied ($(hkb "$sz"))"
+    warn "[dry-run] would empty Trash ($sz)" "[dry-run] ゴミ箱を空にする対象 ($sz)"
+  elif ask "Empty Trash ($sz) permanently?" "ゴミ箱 ($sz) を空にしますか？ 元には戻せません"; then
+    spin compact "$(L Emptying 削除中)" "$(L Trash ゴミ箱)" rm -rf -- "$HOME/.Trash/"* "$HOME/.Trash/".* 2>/dev/null
+    ok "Trash emptied ($sz)" "ゴミ箱を空にしました ($sz)"
   else
-    skip "kept"
+    skip "kept" "残しました"
   fi
 }
 
@@ -1301,19 +1460,22 @@ NCATS=${#CAT_KEYS[@]}
 # ================================================================
 level_label() {
   case "$1" in
-    1) printf '%sLEVEL 1 — safe%s %s(regenerable caches, batch-cleaned)%s' "$c_bold$c_grn" "$c_reset" "$c_dim" "$c_reset" ;;
-    2) printf '%sLEVEL 2 — moderate%s %s(Docker / Nix / Go / stale build artifacts — bigger, still recoverable)%s' "$c_bold$c_ylw" "$c_reset" "$c_dim" "$c_reset" ;;
-    3) printf '%sLEVEL 3 — aggressive%s %s(asks item by item)%s' "$c_bold$c_red" "$c_reset" "$c_dim" "$c_reset" ;;
+    1) L "${c_bold}${c_grn}LEVEL 1 — safe${c_reset} ${c_dim}(regenerable caches, batch-cleaned)${c_reset}" \
+         "${c_bold}${c_grn}レベル 1: 安全${c_reset} ${c_dim}（再生成できるキャッシュ。まとめて削除）${c_reset}" ;;
+    2) L "${c_bold}${c_ylw}LEVEL 2 — moderate${c_reset} ${c_dim}(Docker / Nix / Go / stale build artifacts — bigger, still recoverable)${c_reset}" \
+         "${c_bold}${c_ylw}レベル 2: 中間${c_reset} ${c_dim}（Docker / Nix / Go / 放置されたビルド成果物。大きいが、元に戻せるもの）${c_reset}" ;;
+    3) L "${c_bold}${c_red}LEVEL 3 — aggressive${c_reset} ${c_dim}(asks item by item)${c_reset}" \
+         "${c_bold}${c_red}レベル 3: 強め${c_reset} ${c_dim}（1 件ずつ確認）${c_reset}" ;;
   esac
 }
 
 SCAN_JOBS=6
 scan_all() {
-  local i=0 next=0 done_n=0 running tick=0 live=0 sz
-  live=$LIVE
+  local i=0 next=0 done_n=0 running tick=0 live=0 sz scanning
+  live=$LIVE; scanning=$(L Scanning スキャン中)
   say ""
   if [ "$live" -eq 1 ]; then printf '\e[?25l'
-  else say "${c_dim}Scanning categories (read-only)...${c_reset}"; fi
+  else say "${c_dim}Scanning categories (read-only)...${c_reset}" "${c_dim}全項目をスキャンしています（読み取りのみ）...${c_reset}"; fi
   while [ "$done_n" -lt "$NCATS" ]; do
     done_n=0; running=""; i=0
     while [ "$i" -lt "$next" ]; do
@@ -1329,8 +1491,8 @@ scan_all() {
       next=$(( next + 1 ))
     done
     if [ "$live" -eq 1 ]; then
-      printf '\r\e[2K  %s%s%s  Scanning  %s%s%s %3d%%  %s%s%s' \
-        "$c_cyn" "${SPIN_SEARCH[$(( tick % 8 ))]}" "$c_reset" \
+      printf '\r\e[2K  %s%s%s  %s  %s%s%s %3d%%  %s%s%s' \
+        "$c_cyn" "${SPIN_SEARCH[$(( tick % 8 ))]}" "$c_reset" "$scanning" \
         "$c_cyn" "$(draw_bar "$done_n" "$NCATS" 26)" "$c_reset" $(( done_n * 100 / NCATS )) \
         "$c_dim" "$running" "$c_reset"
     fi
@@ -1359,9 +1521,10 @@ dashboard() {
 
   say ""
   rule
-  say "  ${c_bold}mac-cleaner${c_reset} v$VERSION — macOS disk reclaimer"
-  say "  Disk: $(disk_line)"
-  [ "$DRY_RUN" -eq 1 ] && say "  ${c_ylw}${c_bold}DRY-RUN:${c_reset}${c_ylw} nothing will be deleted.${c_reset}"
+  say "  ${c_bold}mac-cleaner${c_reset} v$VERSION — macOS disk reclaimer" "  ${c_bold}mac-cleaner${c_reset} v$VERSION — macOS のディスク容量を空けます"
+  say "  $(L Disk: ディスク:) $(disk_line)"
+  [ "$DRY_RUN" -eq 1 ] && say "  ${c_ylw}${c_bold}DRY-RUN:${c_reset}${c_ylw} nothing will be deleted.${c_reset}" \
+    "  ${c_ylw}${c_bold}DRY-RUN:${c_reset}${c_ylw} 何も削除しません。${c_reset}"
   rule
 
   for lvl in 1 2 3; do
@@ -1373,9 +1536,9 @@ dashboard() {
         sz=${CAT_SIZES[$i]}
         bar=$(draw_bar "$sz" "$max" 20)
         if [ "$sz" -eq 0 ]; then
-          printf '  %s[%2d] %-28s %10s  %s%s\n' "$c_dim" "$(( i + 1 ))" "${CAT_NAMES[$i]}" "-" "$bar" "$c_reset"
+          printf '  %s[%2d] %s %10s  %s%s\n' "$c_dim" "$(( i + 1 ))" "$(pad "${CAT_NAMES[$i]}" 28)" "-" "$bar" "$c_reset"
         else
-          printf '  [%2d] %-28s %s%10s%s  %s%s%s\n' "$(( i + 1 ))" "${CAT_NAMES[$i]}" \
+          printf '  [%2d] %s %s%10s%s  %s%s%s\n' "$(( i + 1 ))" "$(pad "${CAT_NAMES[$i]}" 28)" \
             "$c_bold" "$(hkb "$sz")" "$c_reset" "$c_cyn" "$bar" "$c_reset"
         fi
         printf '       %s%s%s\n' "$c_dim" "${CAT_DESCS[$i]}" "$c_reset"
@@ -1386,8 +1549,9 @@ dashboard() {
 
   say ""
   rule
-  say "  potential reclaim (scanned): ${c_bold}${c_grn}~$(hkb "$potential")${c_reset}" \
-      " ${c_dim}(excludes old Nix generations, devenv and Docker volumes)${c_reset}"
+  sz=$(hkb "$potential")
+  say "  potential reclaim (scanned): ${c_bold}${c_grn}~$sz${c_reset}  ${c_dim}(excludes old Nix generations, devenv and Docker volumes)${c_reset}" \
+    "  回収できる見込み: ${c_bold}${c_grn}約 $sz${c_reset}  ${c_dim}（Nix の旧世代、devenv、Docker のボリュームは含みません）${c_reset}"
   rule
   POTENTIAL_KB=$potential
 }
@@ -1411,42 +1575,48 @@ select_by_numbers() { # "1,3 5" style input
   SELECTED=()
   for n in $(printf '%s' "$raw" | tr ',' ' '); do
     case "$n" in
-      ''|*[!0-9]*) warn "ignoring: $n" ;;
+      ''|*[!0-9]*) warn "ignoring: $n" "無視します: $n" ;;
       *)
         if [ "$n" -ge 1 ] && [ "$n" -le "$NCATS" ]; then
           SELECTED[${#SELECTED[@]}]=$(( n - 1 ))
         else
-          warn "no such category: $n"
+          warn "no such category: $n" "その番号の項目はありません: $n"
         fi ;;
     esac
   done
 }
 
 menu() {
-  local choice nums
+  local choice nums state
   while :; do
+    if [ "$DRY_RUN" -eq 1 ]; then state="${c_ylw}$(L ON オン)${c_reset}"; else state=$(L off オフ); fi
     say ""
-    say "  ${c_bold}Select what to run:${c_reset}"
-    say "    ${c_grn}[1]${c_reset} Level 1 only        — safe caches, batch"
-    say "    ${c_ylw}[2]${c_reset} Level 1 + 2         — + Docker, Nix, Go, stale build artifacts"
-    say "    ${c_red}[3]${c_reset} Everything          — Level 3 confirms item by item"
-    say "    ${c_cyn}[c]${c_reset} Pick categories     — by number (e.g. 1,3,10)"
-    say "    ${c_mag}[d]${c_reset} Toggle dry-run      — currently: $([ "$DRY_RUN" -eq 1 ] && echo "${c_ylw}ON${c_reset}" || echo "off")"
-    say "    [q] Quit"
+    say "  ${c_bold}Select what to run:${c_reset}" "  ${c_bold}何を実行しますか？${c_reset}"
+    say "    ${c_grn}[1]${c_reset} Level 1 only        — safe caches, batch" \
+        "    ${c_grn}[1]${c_reset} レベル 1 だけ       — 安全なキャッシュをまとめて"
+    say "    ${c_ylw}[2]${c_reset} Level 1 + 2         — + Docker, Nix, Go, stale build artifacts" \
+        "    ${c_ylw}[2]${c_reset} レベル 1 と 2       — さらに Docker、Nix、Go、放置されたビルド成果物"
+    say "    ${c_red}[3]${c_reset} Everything          — Level 3 confirms item by item" \
+        "    ${c_red}[3]${c_reset} すべて              — レベル 3 は 1 件ずつ確認"
+    say "    ${c_cyn}[c]${c_reset} Pick categories     — by number (e.g. 1,3,10)" \
+        "    ${c_cyn}[c]${c_reset} 項目を選ぶ          — 番号で指定（例: 1,3,10）"
+    say "    ${c_mag}[d]${c_reset} Toggle dry-run      — currently: $state" \
+        "    ${c_mag}[d]${c_reset} dry-run の切り替え  — 今は $state"
+    say "    [q] Quit" "    [q] 終了"
     printf '  > '
     read -r choice < /dev/tty || exit 0
     case "$choice" in
       1|2|3) select_by_level "$choice"; return 0 ;;
       c|C)
-        printf '  categories (numbers, comma/space separated): '
+        L '  categories (numbers, comma/space separated): ' '  項目の番号（カンマか空白で区切る）: '
         read -r nums < /dev/tty || continue
         select_by_numbers "$nums"
         [ "${#SELECTED[@]}" -gt 0 ] && return 0
-        warn "nothing selected" ;;
+        warn "nothing selected" "何も選ばれていません" ;;
       d|D)
         DRY_RUN=$(( 1 - DRY_RUN )) ;;
-      q|Q) say "  bye."; exit 0 ;;
-      *) warn "unknown choice: $choice" ;;
+      q|Q) say "  bye." "  終了します。"; exit 0 ;;
+      *) warn "unknown choice: $choice" "その選択肢はありません: $choice" ;;
     esac
   done
 }
@@ -1470,14 +1640,16 @@ order_selected() {
   [ -n "$gc" ] && out[${#out[@]}]=$gc
   SELECTED=(${out[@]+"${out[@]}"})
   if [ "$released" -eq 1 ] && [ -z "$gc" ]; then
-    warn "Nix GC not selected: released store paths stay on disk until 'Nix store GC' runs."
+    warn "Nix GC not selected: released store paths stay on disk until 'Nix store GC' runs." \
+      "「Nix ストアの GC」が選ばれていません。参照を外したパスは、GC を実行するまでディスクに残ります。"
   fi
 }
 
 run_selected() {
   local i idx key before after freed lvl_tag
   say ""
-  say "  ${c_bold}Scan complete.${c_reset} The list above is only an overview; running ${#SELECTED[@]} categories now, once each."
+  say "  ${c_bold}Scan complete.${c_reset} The list above is only an overview; running ${#SELECTED[@]} categories now, once each." \
+    "  ${c_bold}スキャンが終わりました。${c_reset}上の一覧は概要です。これから ${#SELECTED[@]} 項目を 1 回ずつ実行します。"
   i=0
   while [ "$i" -lt "${#SELECTED[@]}" ]; do
     idx=${SELECTED[$i]}
@@ -1487,9 +1659,9 @@ run_selected() {
       2) lvl_tag="${c_ylw}L2${c_reset}" ;;
       3) lvl_tag="${c_red}L3${c_reset}" ;;
     esac
-    [ -t 1 ] && printf '\n  %s%s%s  %s of %s' "$c_cyn" "$(draw_bar "$i" "${#SELECTED[@]}" 26)" "$c_reset" \
-      "$(( i + 1 ))" "${#SELECTED[@]}"
-    hdr "[$lvl_tag] ${CAT_NAMES[$idx]}  ${c_dim}(scanned: $(hkb "${CAT_SIZES[$idx]}"))${c_reset}"
+    [ -t 1 ] && printf '\n  %s%s%s  %s' "$c_cyn" "$(draw_bar "$i" "${#SELECTED[@]}" 26)" "$c_reset" \
+      "$(L "$(( i + 1 )) of ${#SELECTED[@]}" "$(( i + 1 )) / ${#SELECTED[@]}")"
+    hdr "[$lvl_tag] ${CAT_NAMES[$idx]}  ${c_dim}($(L scanned: スキャン時:) $(hkb "${CAT_SIZES[$idx]}"))${c_reset}"
     before=$(avail_kb)
     "run_$key"
     after=$(avail_kb)
@@ -1511,7 +1683,7 @@ run_selected() {
 }
 
 results() {
-  local i total=0 maxf=1 f bar
+  local i total=0 maxf=1 f bar size
   i=0
   while [ "$i" -lt "${#RESULT_FREED[@]}" ]; do
     f=${RESULT_FREED[$i]}
@@ -1523,9 +1695,9 @@ results() {
   say ""
   rule
   if [ "$DRY_RUN" -eq 1 ]; then
-    say "  ${c_bold}Results (dry-run — nothing was deleted)${c_reset}"
+    say "  ${c_bold}Results (dry-run — nothing was deleted)${c_reset}" "  ${c_bold}結果（dry-run のため、何も削除していません）${c_reset}"
   else
-    say "  ${c_bold}Results${c_reset}"
+    say "  ${c_bold}Results${c_reset}" "  ${c_bold}結果${c_reset}"
   fi
   rule
   i=0
@@ -1533,26 +1705,32 @@ results() {
     f=${RESULT_FREED[$i]}
     bar=$(draw_bar "$f" "$maxf" 20)
     if [ "$f" -eq 0 ]; then
-      printf '  %s%-30s %10s  %s%s\n' "$c_dim" "${RESULT_NAMES[$i]}" "-" "$bar" "$c_reset"
+      printf '  %s%s %10s  %s%s\n' "$c_dim" "$(pad "${RESULT_NAMES[$i]}" 30)" "-" "$bar" "$c_reset"
     else
-      printf '  %-30s %s%10s%s  %s%s%s\n' "${RESULT_NAMES[$i]}" \
+      printf '  %s %s%10s%s  %s%s%s\n' "$(pad "${RESULT_NAMES[$i]}" 30)" \
         "$c_bold" "$(hkb "$f")" "$c_reset" "$c_grn" "$bar" "$c_reset"
     fi
     i=$(( i + 1 ))
   done
   rule
   if [ "$DRY_RUN" -eq 1 ]; then
-    say "  ${c_bold}Potential reclaim: ${c_grn}~$(hkb "$total")${c_reset}"
-    say "  ${c_dim}(scanned sizes; actual yield may differ — run without --dry-run)${c_reset}"
+    size=$(hkb "$total")
+    say "  ${c_bold}Potential reclaim: ${c_grn}~$size${c_reset}" "  ${c_bold}回収できる見込み: ${c_grn}約 $size${c_reset}"
+    say "  ${c_dim}(scanned sizes; actual yield may differ — run without --dry-run)${c_reset}" \
+      "  ${c_dim}（スキャン時のサイズです。実際の量とは違うことがあります。--dry-run を外すと実行します）${c_reset}"
   else
     local overall=$(( END_AVAIL_KB - START_AVAIL_KB )); [ "$overall" -lt 0 ] && overall=0
-    say "  ${c_bold}Total freed: ${c_grn}$(hkb "$overall")${c_reset}"
-    say "  Free space:  $(hkb "$START_AVAIL_KB")  ->  ${c_bold}$(hkb "$END_AVAIL_KB")${c_reset}"
+    size=$(hkb "$overall")
+    say "  ${c_bold}Total freed: ${c_grn}$size${c_reset}" "  ${c_bold}空けた容量: ${c_grn}$size${c_reset}"
+    size="$(hkb "$START_AVAIL_KB")  ->  ${c_bold}$(hkb "$END_AVAIL_KB")${c_reset}"
+    say "  Free space:  $size" "  空き容量:   $size"
     if [ "${POTENTIAL_KB:-0}" -gt 0 ]; then
       local pct=$(( overall * 100 / POTENTIAL_KB )); [ "$pct" -gt 100 ] && pct=100
-      say "  $(draw_bar "$overall" "$POTENTIAL_KB" 32) ${pct}% of scanned potential ($(hkb "$POTENTIAL_KB"))"
+      size=$(hkb "$POTENTIAL_KB")
+      say "  $(draw_bar "$overall" "$POTENTIAL_KB" 32) $(L "${pct}% of scanned potential ($size)" "見込み ($size) の ${pct}%")"
     fi
-    say "  ${c_dim}note: APFS purgeable space and OrbStack background shrink can add more later.${c_reset}"
+    say "  ${c_dim}note: APFS purgeable space and OrbStack background shrink can add more later.${c_reset}" \
+      "  ${c_dim}注: APFS の削除可能な領域と、OrbStack が裏で縮める分で、あとからさらに増えることがあります。${c_reset}"
   fi
   rule
 }
@@ -1560,7 +1738,7 @@ results() {
 # ================================================================
 # Main
 # ================================================================
-trap '[ "$LIVE" -eq 1 ] && printf "\r\e[2K"; printf "\n"; warn "interrupted."; exit 130' INT
+trap '[ "$LIVE" -eq 1 ] && printf "\r\e[2K"; printf "\n"; warn "interrupted." "中断しました。"; exit 130' INT
 
 scan_all
 dashboard

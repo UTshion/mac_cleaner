@@ -58,16 +58,30 @@ cd mac_cleaner
 | `--level 1\|2\|3` (`-1`/`-2`/`-3` も可) | 非インタラクティブ: レベル N までを実行。 |
 | `--keep-generations N` | 最新 N 世代の Nix generation を残す選択にしておく(デフォルト `1`)。 |
 | `--keep-days N` | N 日以内の世代も残す選択にしておく(デフォルト `0` = 無効)。 |
+| `--lang ja\|en\|auto` | 表示する言語(デフォルト `auto`。[表示する言語](#表示する言語)を参照)。 |
 | `--no-color` | 装飾なし出力（環境変数 `NO_COLOR` も使えます）。 |
 | `--help` / `--version` | 使い方 / バージョン。 |
 
 インタラクティブメニューでは、カテゴリを番号で個別選択(`c` → `1,3,10`)したり、
 dry-run をその場でトグル(`d`)したりもできます。
 
+## 表示する言語
+
+表示は日本語と英語に対応しています。次の順に見て、最初に決まった言語を使います。
+
+1. `--lang ja` または `--lang en`
+2. 環境変数 `MAC_CLEANER_LANG`（`ja`、`en`、`auto`）
+3. ロケール。`LC_ALL`、`LC_MESSAGES`、`LANG` の順です（`C` ロケール以外では、
+   `LANGUAGE` があればそちらを優先します）。
+4. ロケールがないときは、システム設定の言語の先頭
+
+日本語と英語以外の環境では英語になります。変わるのは表示だけで、`y` などの答え方、
+項目の番号、オプション、終了コードはどちらの言語でも同じです。
+
 ## 残す Nix 世代の選び方
 
 `nix store gc` は世代を削除せず、古い世代はそれぞれ依存パスを丸ごと残します。
-Level 3 の「Nix old generations」ではチェックボックスの一覧が開き、チェックを
+Level 3 の「Nix の旧世代と direnv」ではチェックボックスの一覧が開き、チェックを
 入れた世代が残ります。初期状態では最新だけにチェックが入り、使用中の世代の
 チェックは外せません。
 
@@ -85,6 +99,7 @@ Level 3 の「Nix old generations」ではチェックボックスの一覧が�
 
 | 変数 | デフォルト | 用途 |
 |------|-----------|------|
+| `MAC_CLEANER_LANG` | `auto` | 表示する言語。`ja`、`en`、`auto` のどれか。 |
 | `MAC_CLEANER_NIX_KEEP` / `MAC_CLEANER_NIX_KEEP_DAYS` | `1` / `0` | `--keep-generations` / `--keep-days` のデフォルト値。 |
 | `MAC_CLEANER_DEVENV_ROOT` | `MAC_CLEANER_PROJECT_ROOTS` と同じ | プロジェクトの `.devenv`(Nix GC ルート)を探すルート。`:` 区切り。 |
 | `MAC_CLEANER_PROJECT_ROOTS` | `$HOME/workspace:$HOME/orca/workspaces:$HOME/dev` | ビルド成果物(Rust / JS / Lean)を探すルート。`:` 区切り。 |

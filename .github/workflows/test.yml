@@ -1,0 +1,15 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      # macOS comes with bash 3.2, which is what the script has to run on.
+      - run: /bin/bash --version && /bin/bash -n mac-cleaner.sh
+      - run: python3 -m unittest discover -s tests -v
